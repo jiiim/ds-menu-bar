@@ -222,7 +222,9 @@ extension SettingsView {
                     mixedPrefillQuantumRow
                 }
                 if canBatchEmbeddedMTP {
-                    Text("With batching, ds4-server speculates across at most \(ServerConfiguration.Config.maxBatchedEmbeddedMTPDecodeWidth) sessions decoding at once. MTP still applies beyond that, one session at a time.")
+                    Text(usesExactMTPSampling
+                         ? "With batching and exact sampling, ds4-server speculates only on greedy requests (temperature 0), across at most \(ServerConfiguration.Config.maxBatchedEmbeddedMTPDecodeWidth) sessions decoding at once (and one session at a time beyond that). Sampled requests (temperature > 0) run without MTP."
+                         : "With batching, ds4-server speculates across at most \(ServerConfiguration.Config.maxBatchedEmbeddedMTPDecodeWidth) sessions decoding at once. MTP still applies beyond that, one session at a time.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -348,9 +350,11 @@ extension SettingsView {
                         Toggle("Use SSD-backed model streaming", isOn: $draft.ssdStreamingEnabled)
                     } else {
                         LabeledContent("SSD-backed model streaming") {
-                            Text(modelProfile.isQwen
-                                 ? "Unavailable with this ds4-server"
-                                 : "Unavailable for \(modelProfile.displayName)")
+                            Text(modelProfile.isSplitQwenModel
+                                 ? "Unavailable for split GGUF"
+                                 : modelProfile.isQwen
+                                   ? "Unavailable with this ds4-server"
+                                   : "Unavailable for \(modelProfile.displayName)")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -482,7 +486,9 @@ extension SettingsView {
                                     Text(depth.title).tag(depth)
                                 }
                             }
-                            Text("Sets DS4_QWEN4_MTP_DEPTH to 0, 2, or 3. Automatic selects one or two draft tokens from recent acceptance.")
+                            Text(usesExactMTPSampling
+                                 ? "Sets DS4_QWEN4_MTP_DEPTH to 0, 2, or 3 for greedy requests (temperature 0). With exact sampling, sampled requests (temperature > 0) always use one draft token."
+                                 : "Sets DS4_QWEN4_MTP_DEPTH to 0, 2, or 3. Automatic selects one or two draft tokens from recent acceptance.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -572,9 +578,15 @@ extension SettingsView {
         }
     }
 
+    var usesExactMTPSampling: Bool {
+        modelProfile.alwaysUsesExactMTPSampling || draft.mtpExactSampling
+    }
+
     var embeddedMTPDraftDescription: String {
         if modelProfile.isQwen {
-            return "Qwen supports one or two embedded draft tokens. --mtp-draft controls legacy external MTP."
+            return usesExactMTPSampling
+                ? "Qwen supports one or two embedded draft tokens on greedy requests, and one draft token when sampling with exact sampling. --mtp-draft controls legacy external MTP."
+                : "Qwen supports one or two embedded draft tokens. --mtp-draft controls legacy external MTP."
         }
         return "GLM uses its fixed built-in MTP cycle. --mtp-draft controls legacy external MTP."
     }

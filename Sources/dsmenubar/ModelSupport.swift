@@ -59,6 +59,9 @@ struct DS4ModelProfile: Equatable {
     /// Plain DeepSeek V4 uses the same architecture string, so this is read
     /// from the checkpoint variant metadata instead.
     var isFlashVisionExperimental: Bool
+    /// True when the selected Qwen model is loaded from a three-part split
+    /// GGUF. ds4 refuses routed-expert SSD streaming on split GGUFs.
+    var isSplitQwenModel: Bool
     /// Non-nil when a split GGUF selection cannot be opened by ds4 (for
     /// example, selecting shard 2 or 3, or missing sibling shards of a
     /// three-part Qwen BF16 GGUF).
@@ -80,6 +83,7 @@ struct DS4ModelProfile: Equatable {
         hasVisualRouterBiases: Bool = false,
         routedExpertTypes: Set<UInt32>? = nil,
         isFlashVisionExperimental: Bool = false,
+        isSplitQwenModel: Bool = false,
         splitModelError: String? = nil
     ) {
         self.family = family
@@ -97,6 +101,7 @@ struct DS4ModelProfile: Equatable {
         self.hasVisualRouterBiases = hasVisualRouterBiases
         self.routedExpertTypes = routedExpertTypes
         self.isFlashVisionExperimental = isFlashVisionExperimental
+        self.isSplitQwenModel = isSplitQwenModel
         self.splitModelError = splitModelError
     }
 
@@ -167,9 +172,12 @@ struct DS4ModelProfile: Equatable {
         family == .glm53Flash || family == .deepSeek41 || isQwen ||
             isFlashVisionExperimental
     }
-    /// Qwen streams routed experts only on ds4-server builds that have it.
+    /// Qwen streams routed experts only on single-file GGUFs and ds4-server
+    /// builds that have it. ds4 refuses `--ssd-streaming` on the three-part
+    /// split BF16 GGUF.
     func supportsSSDStreaming(on target: DS4LaunchTarget) -> Bool {
-        !isQwen || target.serverStreamsQwenExperts
+        if isSplitQwenModel { return false }
+        return !isQwen || target.serverStreamsQwenExperts
     }
     /// Qwen can preload native BF16 n-grams into host RAM only when the
     /// selected ds4-server accepts `--ngrams-in-ram` and the GGUF includes
@@ -219,8 +227,11 @@ struct DS4ModelProfile: Equatable {
         case .qwen435B:
             let isBF16 = routedExpertTypes?.contains(Self.bf16TensorType) == true
             if !streaming {
-                if isBF16 && memoryGiB < 96 {
-                    let summary = "\(displayName) BF16 needs about 67 GiB for its weights alone, too much for this Mac's memory once context is added."
+                if isBF16 && memoryGiB < 128 {
+                    let summary = "\(displayName) BF16 needs about 67 GiB for its weights alone, leaving little room for context on this Mac."
+                    if isSplitQwenModel {
+                        return "\(summary) Routed-expert SSD streaming requires a single-file GGUF, or choose the Q4 model."
+                    }
                     return target.serverStreamsQwenExperts
                         ? "\(summary) Turn on SSD streaming on the Performance pane, or choose the Q4 model."
                         : "\(summary) Choose the Q4 model, or update ds4-server to stream BF16 from SSD."
@@ -236,7 +247,11 @@ struct DS4ModelProfile: Equatable {
                 let ngramGiB = qwenNGramByteCount.map {
                     UInt64(($0 + 536_870_912) / (1_024 * 1_024 * 1_024))
                 } ?? 38
-                let requiredGiB: UInt64 = streaming ? 64 : (isBF16 ? 128 : 96)
+                // BF16 weights (66.92 GiB) + n-grams (38.15 GiB) = 105.07 GiB
+                // before macOS and context, which is tight even on 128 GB Macs.
+                let requiredGiB: UInt64 = streaming
+                    ? (isBF16 ? 96 : 64)
+                    : (isBF16 ? 160 : 96)
                 if memoryGiB < requiredGiB {
                     return "Preloading \(displayName) BF16 n-grams adds about \(ngramGiB) GiB of host RAM, leaving little room on this Mac. Turn off n-gram preloading to read selected rows from disk."
                 }
@@ -447,7 +462,7 @@ struct DS4TuningProfile: Codable, Equatable {
             // Qwen4-35B-A3B Q4 weights are 22.71 GiB with n-grams on disk, and
             // 40 trunk layers with 2 KV heads keep context memory modest.
             if memoryGiB >= 128 {
-                profile.ctxSize = 262_144
+                profile.ctxSize = 1_048_576
                 profile.prefillChunk = 0
             } else if memoryGiB >= 64 {
                 profile.ctxSize = 262_144
@@ -935,6 +950,7 @@ private final class GGUFReader {
             var ngramType = snapshot.qwenNGramType
             var routedExpertTypes = snapshot.routedExpertTypes
             if let splitCount {
+                profile.isSplitQwenModel = true
                 let splitResult = inspectQwenSplitShards(
                     firstShard: snapshot,
                     splitCount: splitCount,

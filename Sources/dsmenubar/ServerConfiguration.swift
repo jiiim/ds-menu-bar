@@ -892,6 +892,11 @@ extension ServerConfiguration.Config {
         } else if let splitError = modelProfile.splitModelError {
             errors[.modelPath] = splitError
         }
+        if modelProfile.family == .qwen435B,
+           launchTarget.serverSupportsQwen435B == false,
+           errors[.serverPath] == nil {
+            errors[.serverPath] = "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
+        }
         nonEmpty(host, field: .host, message: "Host cannot be empty")
         // No hostname or address literal contains whitespace, so a space is
         // always a typo — and an expensive one. ds4-server's bind fails on it,
@@ -929,9 +934,13 @@ extension ServerConfiguration.Config {
 
         if ssdStreamingEnabled {
             if modelProfile.isKnown && !modelProfile.supportsSSDStreaming(on: launchTarget) {
-                errors[.ssdStreamingEnabled] = modelProfile.isQwen
-                    ? "This ds4-server cannot stream \(modelProfile.displayName) from SSD; update ds4-server or turn off SSD streaming"
-                    : "SSD streaming is not supported for \(modelProfile.displayName)"
+                if modelProfile.isSplitQwenModel {
+                    errors[.ssdStreamingEnabled] = "Routed-expert SSD streaming requires a single-file GGUF; turn off SSD streaming or use a single-file \(modelProfile.displayName) GGUF"
+                } else if modelProfile.isQwen {
+                    errors[.ssdStreamingEnabled] = "This ds4-server cannot stream \(modelProfile.displayName) from SSD; update ds4-server or turn off SSD streaming"
+                } else {
+                    errors[.ssdStreamingEnabled] = "SSD streaming is not supported for \(modelProfile.displayName)"
+                }
             }
             if !ssdStreamingCacheExperts.isEmpty,
                let constraint = numericTextConstraint(for: .ssdStreamingCacheExperts, modelProfile: modelProfile),

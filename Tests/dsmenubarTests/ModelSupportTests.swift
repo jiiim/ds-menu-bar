@@ -1805,11 +1805,39 @@ final class ModelSupportTests: XCTestCase {
 
         let complete = GGUFModelInspector.profile(for: shard1.path)
         XCTAssertEqual(complete.family, .qwen435B)
+        XCTAssertTrue(complete.isSplitQwenModel)
         XCTAssertNil(complete.splitModelError)
         XCTAssertEqual(complete.hasNativeQwenNGrams, true)
         XCTAssertEqual(complete.qwenNGramByteCount, 128 * 25_000 * 2)
         XCTAssertEqual(complete.routedExpertTypes, [30])
         XCTAssertNil(DS4SelectionValidation.modelError(for: shard1.path))
+
+        let streamingTarget = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true,
+            serverSupportsQwen435B: true
+        )
+        XCTAssertFalse(complete.supportsSSDStreaming(on: streamingTarget))
+        var streamingConfig = ServerConfiguration.Config(
+            serverPath: "/opt/ds4/ds4-server",
+            modelPath: shard1.path
+        )
+        streamingConfig.ssdStreamingEnabled = true
+        XCTAssertTrue(
+            streamingConfig.validationErrors(modelProfile: complete, launchTarget: streamingTarget)[.ssdStreamingEnabled]?
+                .contains("single-file GGUF") == true
+        )
+        let splitArgs = DS4ServerCommand.arguments(
+            configuration: streamingConfig,
+            resolvedModelPath: shard1.path,
+            resolvedMTPPath: "",
+            modelProfile: complete,
+            target: streamingTarget
+        )
+        XCTAssertFalse(splitArgs.contains("--ssd-streaming"))
 
         for nonFirst in [shard2, shard3] {
             let error = DS4SelectionValidation.modelError(for: nonFirst.path)
@@ -1828,7 +1856,7 @@ final class ModelSupportTests: XCTestCase {
     func testQwen435BTuningDefaultsAdaptToUnifiedMemory() {
         let gib = UInt64(1_024 * 1_024 * 1_024)
         let large = DS4TuningProfile.defaults(for: .qwen435B, physicalMemoryBytes: 128 * gib)
-        XCTAssertEqual(large.ctxSize, 262_144)
+        XCTAssertEqual(large.ctxSize, 1_048_576)
         XCTAssertEqual(large.prefillChunk, 0)
         XCTAssertFalse(large.qwenNGramsInRAM)
 

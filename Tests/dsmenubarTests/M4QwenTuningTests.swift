@@ -16,14 +16,16 @@ final class M4QwenTuningTests: XCTestCase {
         m4Defaults: Bool = false,
         legacyKernels: Bool = false,
         streamsQwen: Bool = false,
-        ngramsInRAM: Bool = false
+        ngramsInRAM: Bool = false,
+        qwen435B: Bool? = nil
     ) -> DS4LaunchTarget {
         DS4LaunchTarget(
             gpuIsM4: gpuIsM4,
             serverHasM4QwenDefaults: m4Defaults,
             serverHasLegacyM4QwenKernels: legacyKernels,
             serverStreamsQwenExperts: streamsQwen,
-            serverSupportsQwenNGramsInRAM: ngramsInRAM
+            serverSupportsQwenNGramsInRAM: ngramsInRAM,
+            serverSupportsQwen435B: qwen435B
         )
     }
 
@@ -147,12 +149,32 @@ final class M4QwenTuningTests: XCTestCase {
             )
         }
 
+        let qwen4SplitBF16 = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            hasNativeQwenNGrams: true,
+            routedExpertTypes: [DS4ModelProfile.bf16TensorType],
+            isSplitQwenModel: true
+        )
+
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64)).contains("Turn on SSD streaming"))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 96)).contains("Turn on SSD streaming"))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64, on: target())).contains("update ds4-server"))
         XCTAssertNil(warning(qwen4BF16, 64, streamingOn: true))
-        XCTAssertNil(warning(qwen4BF16, 96))
-        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 96, ngramsOn: true)).contains("BF16 n-grams"))
-        XCTAssertNil(warning(qwen4BF16, 128, ngramsOn: true))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64, streamingOn: true, ngramsOn: true)).contains("BF16 n-grams"))
+        XCTAssertNil(warning(qwen4BF16, 96, streamingOn: true, ngramsOn: true))
+        XCTAssertNil(warning(qwen4BF16, 128))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 128, ngramsOn: true)).contains("BF16 n-grams"))
+        XCTAssertNil(warning(qwen4BF16, 192, ngramsOn: true))
+
+        // Split BF16 cannot use SSD streaming, so its warning must not suggest
+        // turning streaming on and must not clear when the toggle is set.
+        let split96 = try XCTUnwrap(warning(qwen4SplitBF16, 96))
+        XCTAssertTrue(split96.contains("single-file GGUF"))
+        XCTAssertFalse(split96.contains("Turn on SSD streaming"))
+        XCTAssertNotNil(warning(qwen4SplitBF16, 96, streamingOn: true))
+        XCTAssertNil(warning(qwen4SplitBF16, 128))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4SplitBF16, 128, ngramsOn: true)).contains("BF16 n-grams"))
 
         XCTAssertTrue(try XCTUnwrap(warning(qwen4Q4, 24)).contains("Turn on SSD streaming"))
         XCTAssertNil(warning(qwen4Q4, 64))
@@ -182,16 +204,17 @@ final class M4QwenTuningTests: XCTestCase {
         let stock = try write("stock", [Data("Apple M4 Max\0".utf8)])
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: stock, gpuIsM4: true),
-            target()
+            target(qwen435B: false)
         )
 
         let legacy = try write("legacy", DS4LaunchTarget.legacyM4QwenKernelMarkers + [
             DS4LaunchTarget.qwenExpertStreamingMarker,
-            DS4LaunchTarget.qwenNGramsInRAMMarker
+            DS4LaunchTarget.qwenNGramsInRAMMarker,
+            DS4LaunchTarget.qwen435BMarker
         ])
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: legacy, gpuIsM4: true),
-            target(legacyKernels: true, streamsQwen: true, ngramsInRAM: true)
+            target(legacyKernels: true, streamsQwen: true, ngramsInRAM: true, qwen435B: true)
         )
 
         // A rename of the others must not make the build read as older.

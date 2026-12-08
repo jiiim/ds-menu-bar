@@ -571,6 +571,35 @@ final class ServerConfigurationTests: XCTestCase {
         XCTAssertNotNil(errors[.prefillChunk])
         XCTAssertNotNil(errors[.qwenImageMaxTokens])
         XCTAssertTrue(errors[.ssdStreamingEnabled]?.contains("cannot stream Qwen4-35B-A3B") == true)
+        XCTAssertNil(errors[.serverPath])
+
+        let olderServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: false,
+            serverSupportsQwen435B: false
+        )
+        let currentServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true,
+            serverSupportsQwen435B: true
+        )
+        let basicConfig = ServerConfiguration.Config(
+            serverPath: "/opt/ds4/ds4-server",
+            modelPath: "/tmp/qwen4-35b.gguf"
+        )
+        XCTAssertTrue(
+            basicConfig.validationErrors(modelProfile: qwen435B, launchTarget: olderServer)[.serverPath]?
+                .contains("does not support Qwen4-35B-A3B") == true
+        )
+        XCTAssertNil(
+            basicConfig.validationErrors(modelProfile: qwen435B, launchTarget: currentServer)[.serverPath]
+        )
 
         var withExternalMTP = ServerConfiguration.Config(modelPath: "/tmp/qwen4-35b.gguf")
         withExternalMTP.mtpMode = .dspark

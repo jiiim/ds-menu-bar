@@ -15,13 +15,24 @@ struct InitialSetupView: View {
     @State private var serverPath = ""
     @State private var modelPath = ""
     @State private var serverError: String?
+    @State private var launchTarget = DS4LaunchTarget.unknown
     @State private var modelError: String?
     @State private var modelProfile: DS4ModelProfile?
     @State private var isCheckingServer = false
     @State private var isCheckingModel = false
 
+    private var displayedServerError: String? {
+        if let serverError { return serverError }
+        if let modelProfile,
+           modelProfile.family == .qwen435B,
+           launchTarget.serverSupportsQwen435B == false {
+            return "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
+        }
+        return nil
+    }
+
     private var canContinue: Bool {
-        return !serverPath.isEmpty && serverError == nil &&
+        return !serverPath.isEmpty && displayedServerError == nil &&
             !modelPath.isEmpty && modelError == nil && modelProfile != nil &&
             !isCheckingServer && !isCheckingModel
     }
@@ -43,7 +54,7 @@ struct InitialSetupView: View {
                 selectionRow(
                     title: "ds4-server",
                     path: DS4ServerCommand.presentingPath(serverPath),
-                    error: serverError,
+                    error: displayedServerError,
                     isChecking: isCheckingServer,
                     checkingText: "Checking ds4-server…",
                     action: chooseServer
@@ -155,14 +166,19 @@ struct InitialSetupView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         serverPath = DS4ServerCommand.storingAbsolutePath(url.path)
         serverError = nil
+        launchTarget = .unknown
         isCheckingServer = true
         let selectedPath = serverPath
         Task {
-            let error = await Task.detached(priority: .userInitiated) {
-                DS4SelectionValidation.serverError(for: selectedPath)
+            let (error, target) = await Task.detached(priority: .userInitiated) {
+                (
+                    DS4SelectionValidation.serverError(for: selectedPath),
+                    DS4LaunchTarget.inspecting(serverPath: selectedPath)
+                )
             }.value
             guard serverPath == selectedPath else { return }
             serverError = error
+            launchTarget = target
             isCheckingServer = false
         }
     }
