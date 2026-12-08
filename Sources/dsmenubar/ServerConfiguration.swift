@@ -697,8 +697,8 @@ extension ServerConfiguration.Config {
             let maximum = nativeMaximum > parserMax / multiplier
                 ? parserMax
                 : nativeMaximum * multiplier
-            let familyDefault = DS4TuningProfile.defaults(for: modelProfile.family).ctxSize
-            let recommended = min(familyDefault, maximum)
+            let modelDefault = DS4TuningProfile.defaults(for: modelProfile).ctxSize
+            let recommended = min(modelDefault, maximum)
             return .init(minimum: 1, maximum: maximum,
                          sentinelDescription: nil, recommendedValue: recommended, units: "tokens",
                          source: modelProfile.isQwen && qwenYarnFactor != .off

@@ -132,6 +132,10 @@ struct DS4ModelProfile: Equatable {
     }
 
     var isQwen: Bool { family == .qwen38 || family == .qwen435B }
+    /// True when the routed experts are unquantized BF16.
+    var hasBF16Experts: Bool {
+        routedExpertTypes?.contains(Self.bf16TensorType) == true
+    }
 
     var supportsEmbeddedMTP: Bool {
         switch family {
@@ -225,12 +229,15 @@ struct DS4ModelProfile: Equatable {
             return nil
 
         case .qwen435B:
-            let isBF16 = routedExpertTypes?.contains(Self.bf16TensorType) == true
+            let isBF16 = hasBF16Experts
             if !streaming {
                 if isBF16 && memoryGiB < 128 {
-                    let summary = "\(displayName) BF16 needs about 67 GiB for its weights alone, leaving little room for context on this Mac."
+                    let consequence = memoryGiB < 96
+                        ? "too much for this Mac's memory once context is added"
+                        : "leaving little room for context on this Mac"
+                    let summary = "\(displayName) BF16 needs about 67 GiB for its weights alone, \(consequence)."
                     if isSplitQwenModel {
-                        return "\(summary) Routed-expert SSD streaming requires a single-file GGUF, or choose the Q4 model."
+                        return "\(summary) Use a single-file BF16 GGUF to stream from SSD, or choose the Q4 model."
                     }
                     return target.serverStreamsQwenExperts
                         ? "\(summary) Turn on SSD streaming on the Performance pane, or choose the Q4 model."
@@ -490,6 +497,12 @@ struct DS4TuningProfile: Codable, Equatable {
             for: modelProfile.family,
             physicalMemoryBytes: physicalMemoryBytes
         )
+        // Qwen4-35B BF16 weights are 66.92 GiB, and the native context adds
+        // about 50 GiB: together more than a 128 GB Mac's GPU working set.
+        if modelProfile.family == .qwen435B && modelProfile.hasBF16Experts &&
+            physicalMemoryBytes < 192 * 1_024 * 1_024 * 1_024 {
+            profile.ctxSize = min(profile.ctxSize, 262_144)
+        }
         if let contextLength = modelProfile.contextLength, contextLength > 0 {
             profile.ctxSize = min(profile.ctxSize, contextLength)
         }

@@ -1853,6 +1853,28 @@ final class ModelSupportTests: XCTestCase {
         XCTAssertEqual(config.validationErrors(modelProfile: incomplete)[.modelPath], incomplete.splitModelError)
     }
 
+    func testQwen435BBF16KeepsTheSmallerContextBelow192GB() {
+        let gib = UInt64(1_024 * 1_024 * 1_024)
+        func profile(expertType: UInt32) -> DS4ModelProfile {
+            DS4ModelProfile(
+                family: .qwen435B,
+                architecture: "qwen4exp",
+                contextLength: 1_048_576,
+                routedExpertTypes: [expertType]
+            )
+        }
+        func context(_ model: DS4ModelProfile, _ memory: UInt64) -> Int {
+            DS4TuningProfile.defaults(for: model, physicalMemoryBytes: memory * gib).ctxSize
+        }
+        let bf16 = profile(expertType: DS4ModelProfile.bf16TensorType)
+        let q4 = profile(expertType: 12)
+
+        XCTAssertEqual(context(bf16, 128), 262_144)
+        XCTAssertEqual(context(bf16, 192), 1_048_576)
+        XCTAssertEqual(context(bf16, 48), 131_072)
+        XCTAssertEqual(context(q4, 128), 1_048_576)
+    }
+
     func testQwen435BTuningDefaultsAdaptToUnifiedMemory() {
         let gib = UInt64(1_024 * 1_024 * 1_024)
         let large = DS4TuningProfile.defaults(for: .qwen435B, physicalMemoryBytes: 128 * gib)

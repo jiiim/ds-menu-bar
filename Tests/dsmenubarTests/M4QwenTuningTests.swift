@@ -159,6 +159,8 @@ final class M4QwenTuningTests: XCTestCase {
 
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64)).contains("Turn on SSD streaming"))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 96)).contains("Turn on SSD streaming"))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64)).contains("too much for this Mac's memory"))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 96)).contains("little room for context"))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64, on: target())).contains("update ds4-server"))
         XCTAssertNil(warning(qwen4BF16, 64, streamingOn: true))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64, streamingOn: true, ngramsOn: true)).contains("BF16 n-grams"))
@@ -170,7 +172,7 @@ final class M4QwenTuningTests: XCTestCase {
         // Split BF16 cannot use SSD streaming, so its warning must not suggest
         // turning streaming on and must not clear when the toggle is set.
         let split96 = try XCTUnwrap(warning(qwen4SplitBF16, 96))
-        XCTAssertTrue(split96.contains("single-file GGUF"))
+        XCTAssertTrue(split96.contains("Use a single-file BF16 GGUF"))
         XCTAssertFalse(split96.contains("Turn on SSD streaming"))
         XCTAssertNotNil(warning(qwen4SplitBF16, 96, streamingOn: true))
         XCTAssertNil(warning(qwen4SplitBF16, 128))
