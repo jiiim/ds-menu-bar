@@ -80,8 +80,8 @@ instructions and model-format information. DS Menu Bar does not include
 > versioned releases. Compatibility is therefore tracked against specific
 > commits on its `main` branch, and DS Menu Bar is updated as upstream changes
 > are reviewed. The latest known compatible commit is
-> [`9004a48`](https://github.com/antirez/ds4/commit/9004a48bf9a0a1ef18ebb60b0ac5bd709d89341e)
-> (December 7, 2026). Newer versions of `ds4-server` may also work, but
+> [`807d81a`](https://github.com/antirez/ds4/commit/807d81acad0eef16bf07fd2b15bc2c502b68e5e3)
+> (December 8, 2026). Newer versions of `ds4-server` may also work, but
 > compatibility is not guaranteed.
 
 ## Supported models
