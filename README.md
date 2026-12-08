@@ -76,10 +76,11 @@ instructions and model-format information. DS Menu Bar does not include
 ### ds4-server version compatibility
 
 > [!IMPORTANT]
-> DwarfStar does not publish versioned releases. Compatibility is therefore
-> tracked against specific commits on its `main` branch, and DS Menu Bar is
-> updated as upstream changes are reviewed. The latest known compatible commit
-> is [`9004a48`](https://github.com/antirez/ds4/commit/9004a48bf9a0a1ef18ebb60b0ac5bd709d89341e)
+> At the time of the DS Menu Bar v0.0.18 release, DwarfStar does not publish
+> versioned releases. Compatibility is therefore tracked against specific
+> commits on its `main` branch, and DS Menu Bar is updated as upstream changes
+> are reviewed. The latest known compatible commit is
+> [`9004a48`](https://github.com/antirez/ds4/commit/9004a48bf9a0a1ef18ebb60b0ac5bd709d89341e)
 > (December 7, 2026). Newer versions of `ds4-server` may also work, but
 > compatibility is not guaranteed.
 
