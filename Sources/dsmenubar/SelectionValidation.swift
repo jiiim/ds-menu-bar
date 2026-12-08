@@ -9,6 +9,7 @@ enum DS4SelectionValidation {
         case directory
         case invalid
         case supportArtifact
+        case splitModel(String)
 
         var message: String {
             switch self {
@@ -20,6 +21,8 @@ enum DS4SelectionValidation {
                 return "Choose a valid GGUF model file."
             case .supportArtifact:
                 return "Choose a main model GGUF, not a support GGUF."
+            case .splitModel(let reason):
+                return reason
             }
         }
 
@@ -33,6 +36,8 @@ enum DS4SelectionValidation {
                 return "model is not a valid GGUF at \(path)"
             case .supportArtifact:
                 return "main model is a support GGUF at \(path)"
+            case .splitModel(let reason):
+                return "\(reason) (\(path))"
             }
         }
     }
@@ -77,6 +82,9 @@ enum DS4SelectionValidation {
         let profile = GGUFModelInspector.profile(for: candidate)
         guard !profile.isSupportArtifact else {
             return .failure(.supportArtifact)
+        }
+        if let splitError = profile.splitModelError {
+            return .failure(.splitModel(splitError))
         }
         return .success(profile)
     }

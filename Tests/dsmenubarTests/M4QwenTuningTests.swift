@@ -15,13 +15,15 @@ final class M4QwenTuningTests: XCTestCase {
         gpuIsM4: Bool = true,
         m4Defaults: Bool = false,
         legacyKernels: Bool = false,
-        streamsQwen: Bool = false
+        streamsQwen: Bool = false,
+        ngramsInRAM: Bool = false
     ) -> DS4LaunchTarget {
         DS4LaunchTarget(
             gpuIsM4: gpuIsM4,
             serverHasM4QwenDefaults: m4Defaults,
             serverHasLegacyM4QwenKernels: legacyKernels,
-            serverStreamsQwenExperts: streamsQwen
+            serverStreamsQwenExperts: streamsQwen,
+            serverSupportsQwenNGramsInRAM: ngramsInRAM
         )
     }
 
@@ -109,6 +111,63 @@ final class M4QwenTuningTests: XCTestCase {
         XCTAssertNil(warning(.from(architecture: "glm5-next"), 64, on: streaming))
     }
 
+    func testQwen435BAndNGramsInRAMResidentMemoryWarnings() throws {
+        let gibibyte = UInt64(1_024 * 1_024 * 1_024)
+        let qwen4BF16 = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            hasNativeQwenNGrams: true,
+            routedExpertTypes: [DS4ModelProfile.bf16TensorType]
+        )
+        let qwen4Q4 = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            hasNativeQwenNGrams: true,
+            routedExpertTypes: [12]
+        )
+        let qwen38Q2 = DS4ModelProfile(
+            family: .qwen38,
+            architecture: "qwen4exp",
+            hasNativeQwenNGrams: true,
+            routedExpertTypes: q2Types
+        )
+        let fullTarget = target(streamsQwen: true, ngramsInRAM: true)
+        func warning(
+            _ model: DS4ModelProfile,
+            _ gib: UInt64,
+            on: DS4LaunchTarget = fullTarget,
+            streamingOn: Bool = false,
+            ngramsOn: Bool = false
+        ) -> String? {
+            model.residentMemoryWarning(
+                ssdStreamingEnabled: streamingOn,
+                qwenNGramsInRAM: ngramsOn,
+                target: on,
+                physicalMemoryBytes: gib * gibibyte
+            )
+        }
+
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64)).contains("Turn on SSD streaming"))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64, on: target())).contains("update ds4-server"))
+        XCTAssertNil(warning(qwen4BF16, 64, streamingOn: true))
+        XCTAssertNil(warning(qwen4BF16, 96))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 96, ngramsOn: true)).contains("BF16 n-grams"))
+        XCTAssertNil(warning(qwen4BF16, 128, ngramsOn: true))
+
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4Q4, 24)).contains("Turn on SSD streaming"))
+        XCTAssertNil(warning(qwen4Q4, 64))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4Q4, 64, ngramsOn: true)).contains("BF16 n-grams"))
+        XCTAssertNil(warning(qwen4Q4, 96, ngramsOn: true))
+        XCTAssertTrue(
+            try XCTUnwrap(warning(qwen4Q4, 48, streamingOn: true, ngramsOn: true)).contains("BF16 n-grams")
+        )
+        XCTAssertNil(warning(qwen4Q4, 64, streamingOn: true, ngramsOn: true))
+
+        XCTAssertNil(warning(qwen38Q2, 64))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen38Q2, 64, ngramsOn: true)).contains("BF16 n-grams"))
+        XCTAssertNil(warning(qwen38Q2, 128, ngramsOn: true))
+    }
+
     func testInspectionReadsEachCapabilityFromTheExecutable() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("dsmenubar-target-\(UUID().uuidString)")
@@ -127,11 +186,12 @@ final class M4QwenTuningTests: XCTestCase {
         )
 
         let legacy = try write("legacy", DS4LaunchTarget.legacyM4QwenKernelMarkers + [
-            DS4LaunchTarget.qwenExpertStreamingMarker
+            DS4LaunchTarget.qwenExpertStreamingMarker,
+            DS4LaunchTarget.qwenNGramsInRAMMarker
         ])
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: legacy, gpuIsM4: true),
-            target(legacyKernels: true, streamsQwen: true)
+            target(legacyKernels: true, streamsQwen: true, ngramsInRAM: true)
         )
 
         // A rename of the others must not make the build read as older.

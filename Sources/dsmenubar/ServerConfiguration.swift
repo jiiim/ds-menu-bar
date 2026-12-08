@@ -112,6 +112,7 @@ final class ServerConfiguration {
         var qwenMTPDepth = QwenMTPDepth.automatic
         var qwenYarnFactor = QwenYarnFactor.off
         var qwenImageMaxTokens = 1_024
+        var qwenNGramsInRAM = false
         var mtpDraft = 1
         var mtpMargin = 3.0
         var mtpMode: MTPMode = .off
@@ -661,6 +662,7 @@ extension ServerConfiguration.Config {
     enum Field: String, CaseIterable {
         case serverPath, modelPath, host, port
         case defaultTokens, ctxSize, threads, powerPercent, prefillChunk
+        case qwenNGramsInRAM
         case ssdStreamingEnabled
         case kvDiskDir, kvDiskSpaceMB, kvCacheMinTokens, kvCacheColdMaxTokens
         case kvCacheContinuedIntervalTokens, kvCacheBoundaryTrimTokens
@@ -691,7 +693,7 @@ extension ServerConfiguration.Config {
             return .init(minimum: 0, maximum: parserMax, sentinelDescription: "0 = Off", defaultValue: 0)
         case .ctxSize:
             let nativeMaximum = max(1, min(modelProfile.contextLength ?? parserMax, parserMax))
-            let multiplier = modelProfile.family == .qwen38 ? qwenYarnFactor.multiplier : 1
+            let multiplier = modelProfile.isQwen ? qwenYarnFactor.multiplier : 1
             let maximum = nativeMaximum > parserMax / multiplier
                 ? parserMax
                 : nativeMaximum * multiplier
@@ -699,7 +701,7 @@ extension ServerConfiguration.Config {
             let recommended = min(familyDefault, maximum)
             return .init(minimum: 1, maximum: maximum,
                          sentinelDescription: nil, recommendedValue: recommended, units: "tokens",
-                         source: modelProfile.family == .qwen38 && qwenYarnFactor != .off
+                         source: modelProfile.isQwen && qwenYarnFactor != .off
                             ? "selected GGUF context_length × Qwen YaRN factor and ds4-server parser"
                             : "selected GGUF context_length and ds4-server parser")
         case .powerPercent:
@@ -711,7 +713,7 @@ extension ServerConfiguration.Config {
                          source: "selected model Metal backend and ds4-server --power parser")
         case .prefillChunk:
             guard modelProfile.supportsManualPrefill else { return nil }
-            let familyMaximum = modelProfile.family == .qwen38 ? 65_536 : parserMax
+            let familyMaximum = modelProfile.isQwen ? 65_536 : parserMax
             let maximum = max(1, min(ctxSize, familyMaximum))
             let familyDefault = DS4TuningProfile.defaults(for: modelProfile.family).prefillChunk
             let recommended = min(familyDefault, maximum)
@@ -721,7 +723,7 @@ extension ServerConfiguration.Config {
                 sentinelDescription: "0 = Automatic",
                 recommendedValue: recommended,
                 units: "tokens",
-                source: modelProfile.family == .qwen38
+                source: modelProfile.isQwen
                     ? "Qwen Metal prefill graph and selected context"
                     : "ds4-server parser and selected context"
             )
@@ -772,7 +774,7 @@ extension ServerConfiguration.Config {
                          units: "tokens",
                          source: "ds4-server legacy autoregressive MTP")
         case .qwenImageMaxTokens:
-            guard modelProfile.family == .qwen38 else { return nil }
+            guard modelProfile.isQwen else { return nil }
             return .init(
                 minimum: DS4ConfigurationLimits.minQwenImageTokens,
                 maximum: DS4ConfigurationLimits.maxQwenImageTokens,
@@ -857,7 +859,7 @@ extension ServerConfiguration.Config {
     /// Validate the constraints enforced by ds4-server's option parser plus
     /// cross-option constraints that would otherwise produce a misleading run.
     /// `launchTarget` describes the selected ds4-server; it decides whether
-    /// Qwen can stream from SSD.
+    /// Qwen can stream from SSD or preload BF16 n-grams into RAM.
     func validationErrors(
         modelProfile: DS4ModelProfile = .unknown,
         supportProfile: DS4SupportProfile = .unavailable,
@@ -887,6 +889,8 @@ extension ServerConfiguration.Config {
         nonEmpty(modelPath, field: .modelPath, message: "Choose a model file")
         if modelProfile.isSupportArtifact {
             errors[.modelPath] = "This is a \(modelProfile.displayName), not a main model. Choose a main model GGUF instead."
+        } else if let splitError = modelProfile.splitModelError {
+            errors[.modelPath] = splitError
         }
         nonEmpty(host, field: .host, message: "Host cannot be empty")
         // No hostname or address literal contains whitespace, so a space is
@@ -917,9 +921,15 @@ extension ServerConfiguration.Config {
                 "\(modelProfile.displayName) cannot run session batching and MTP together; turn off one of these features"
         }
 
+        if qwenNGramsInRAM && modelProfile.isQwen && !modelProfile.supportsQwenNGramsInRAM(on: launchTarget) {
+            errors[.qwenNGramsInRAM] = !launchTarget.serverSupportsQwenNGramsInRAM
+                ? "This ds4-server cannot preload \(modelProfile.displayName) n-grams into RAM; update ds4-server or turn off n-gram preloading"
+                : "This GGUF does not include native BF16 n-grams to preload into RAM"
+        }
+
         if ssdStreamingEnabled {
             if modelProfile.isKnown && !modelProfile.supportsSSDStreaming(on: launchTarget) {
-                errors[.ssdStreamingEnabled] = modelProfile.family == .qwen38
+                errors[.ssdStreamingEnabled] = modelProfile.isQwen
                     ? "This ds4-server cannot stream \(modelProfile.displayName) from SSD; update ds4-server or turn off SSD streaming"
                     : "SSD streaming is not supported for \(modelProfile.displayName)"
             }
@@ -1060,7 +1070,7 @@ extension ServerConfiguration.Config {
                 if modelProfile.family == .deepSeek41 && !modelProfile.hasVisualRouterBiases {
                     errors[.visionPath] = "This DeepSeek V4.1 GGUF lacks the visual router biases required for vision"
                 }
-                if modelProfile.family == .qwen38 {
+                if modelProfile.isQwen {
                     bounded(qwenImageMaxTokens, field: .qwenImageMaxTokens, label: "Qwen image-token limit")
                 }
             }
@@ -1244,7 +1254,7 @@ extension ServerConfiguration.Config {
                 (mtpMode == .dspark && !profile.supportsDSpark) {
                 mtpMode = .off
             }
-        case .qwen38, .glm52, .glm53Full, .glm53Flash, .glm5Full:
+        case .qwen38, .qwen435B, .glm52, .glm53Full, .glm53Flash, .glm5Full:
             if mtpMode == .external || mtpMode == .dspark ||
                 (mtpMode == .embedded && !profile.supportsEmbeddedMTP) {
                 mtpMode = .off
@@ -1556,6 +1566,7 @@ extension ServerConfiguration.Config {
         cfg.qwenMTPDepth = try c.decodeIfPresent(QwenMTPDepth.self, forKey: .qwenMTPDepth) ?? cfg.qwenMTPDepth
         cfg.qwenYarnFactor = try c.decodeIfPresent(QwenYarnFactor.self, forKey: .qwenYarnFactor) ?? cfg.qwenYarnFactor
         cfg.qwenImageMaxTokens = try c.decodeIfPresent(Int.self, forKey: .qwenImageMaxTokens) ?? cfg.qwenImageMaxTokens
+        cfg.qwenNGramsInRAM = try c.decodeIfPresent(Bool.self, forKey: .qwenNGramsInRAM) ?? cfg.qwenNGramsInRAM
         cfg.mtpDraft = try c.decodeIfPresent(Int.self, forKey: .mtpDraft) ?? cfg.mtpDraft
         cfg.mtpMargin = try c.decodeIfPresent(Double.self, forKey: .mtpMargin) ?? cfg.mtpMargin
         if let mode = try c.decodeIfPresent(MTPMode.self, forKey: .mtpMode) {

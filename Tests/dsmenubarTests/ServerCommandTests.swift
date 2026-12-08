@@ -1415,6 +1415,108 @@ final class ServerCommandTests: XCTestCase {
     /// ds4-server beyond loopback, so a loopback value there would silently
     /// undo the access the user configured. The configured host passes through
     /// untouched apart from URL brackets, which a bind cannot take.
+    func testQwen435BCommandAndEnvironment() {
+        let qwen435B = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            contextLength: 1_048_576,
+            nextnPredictLayers: 1,
+            embeddingLength: 2_048,
+            hasNativeQwenNGrams: true,
+            routedExpertTypes: [12]
+        )
+        let m4Target = DS4LaunchTarget(
+            gpuIsM4: true,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true
+        )
+        let olderTarget = DS4LaunchTarget(
+            gpuIsM4: true,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: false
+        )
+
+        var config = ServerConfiguration.Config()
+        config.prefillChunk = 4_096
+        config.qwenNGramsInRAM = true
+        config.qwenYarnFactor = .two
+        config.mtpMode = .embedded
+        config.qwenMTPDepth = .twoDrafts
+        config.mtpTiming = true
+        config.mtpExactSampling = true
+        config.visionEnabled = true
+        config.qwenImageMaxTokens = 2_048
+        config.ssdStreamingEnabled = true
+        config.ssdStreamingCold = true
+        config.ssdStreamingPreloadExperts = 16
+
+        let env = DS4ServerCommand.environmentOverrides(
+            configuration: config,
+            modelProfile: qwen435B,
+            target: m4Target
+        )
+        XCTAssertEqual(env["DS4_QWEN4_MTP_DEPTH"], "3")
+        XCTAssertEqual(env["DS4_QWEN4_YARN_FACTOR"], "2")
+        XCTAssertEqual(env["DS4_QWEN4_IMAGE_MAX_TOKENS"], "2048")
+        for key in DS4M4QwenTuning.environmentKeys {
+            XCTAssertNil(env[key], "Qwen4-35B must not inherit Qwen3.8 M4 tuning override \(key)")
+        }
+
+        XCTAssertEqual(
+            DS4ServerCommand.managedEnvironmentKeys(for: qwen435B),
+            DS4ServerCommand.managedQwenEnvironmentKeys
+        )
+        let scrubbed = DS4ServerCommand.launchEnvironment(
+            configuration: ServerConfiguration.Config(),
+            modelProfile: qwen435B,
+            target: m4Target,
+            inheriting: ["DS4_QWEN4_MTP_DEPTH": "3", "DS4_QWEN4_YARN_FACTOR": "4"]
+        )
+        XCTAssertNil(scrubbed["DS4_QWEN4_MTP_DEPTH"])
+        XCTAssertNil(scrubbed["DS4_QWEN4_YARN_FACTOR"])
+
+        let args = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/Qwen4-35B-A3B.gguf",
+            resolvedMTPPath: "",
+            resolvedVisionPath: "/tmp/mmproj.gguf",
+            modelProfile: qwen435B,
+            visionProfile: DS4VisionProfile(kind: .qwen38, architecture: "clip", projectionDimension: 2_048),
+            target: m4Target
+        )
+        XCTAssertTrue(args.contains("--ngrams-in-ram"))
+        XCTAssertTrue(args.contains("--prefill-chunk"))
+        XCTAssertTrue(args.contains("--ssd-streaming"))
+        XCTAssertFalse(args.contains("--ssd-streaming-cold"))
+        XCTAssertFalse(args.contains("--ssd-streaming-preload-experts"))
+        XCTAssertTrue(args.contains("--vision"))
+        XCTAssertTrue(args.contains("--mtp"))
+        XCTAssertTrue(args.contains("--mtp-timing"))
+        XCTAssertFalse(args.contains("--mtp-exact-sampling"))
+
+        let olderArgs = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/Qwen4-35B-A3B.gguf",
+            resolvedMTPPath: "",
+            modelProfile: qwen435B,
+            target: olderTarget
+        )
+        XCTAssertFalse(olderArgs.contains("--ngrams-in-ram"))
+
+        let nonQwenArgs = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/glm.gguf",
+            resolvedMTPPath: "",
+            modelProfile: .from(architecture: "glm5-next"),
+            target: m4Target
+        )
+        XCTAssertFalse(nonQwenArgs.contains("--ngrams-in-ram"))
+    }
+
     func testConfiguredHostReachesTheServerWithOnlyBracketsStripped() {
         let expected = [
             ("0.0.0.0", "0.0.0.0"),

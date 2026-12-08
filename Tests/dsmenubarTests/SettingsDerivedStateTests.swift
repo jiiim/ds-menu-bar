@@ -534,6 +534,54 @@ final class SettingsDerivedStateTests: XCTestCase {
         XCTAssertNotEqual(before, SettingsFileIdentity(path: link.path))
     }
 
+    func testSplitModelErrorPreservesDetectedProfileAndReportsError() throws {
+        let shard1 = directory.appendingPathComponent("Qwen4-35B-A3B-BF16-00001-of-00003.gguf")
+        var data = Data([0x47, 0x47, 0x55, 0x46])
+        append(UInt32(3), to: &data)
+        append(UInt64(0), to: &data)
+        append(UInt64(4), to: &data)
+        append(utf8: "general.architecture", to: &data)
+        append(UInt32(8), to: &data)
+        append(utf8: "qwen4exp", to: &data)
+        append(utf8: "qwen4exp.embedding_length", to: &data)
+        append(UInt32(4), to: &data)
+        append(UInt32(2_048), to: &data)
+        append(utf8: "split.count", to: &data)
+        append(UInt32(2), to: &data)
+        data.append(contentsOf: withUnsafeBytes(of: UInt16(3).littleEndian, Array.init))
+        append(utf8: "split.no", to: &data)
+        append(UInt32(2), to: &data)
+        data.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian, Array.init))
+        try data.write(to: shard1)
+
+        var config = ServerConfiguration.Config()
+        config.modelPath = shard1.path
+        let inputs = SettingsDerivedInputs(config)
+        let previous = SettingsDerivedPrevious(
+            inputs: SettingsDerivedInputs(ServerConfiguration.Config()),
+            model: .unknown,
+            modelError: nil,
+            support: .unavailable,
+            vision: .unavailable,
+            launchTarget: .unknown,
+            identities: SettingsDerivedFileIdentities(
+                server: .unavailable,
+                model: .unavailable,
+                support: .unavailable,
+                vision: .unavailable
+            )
+        )
+
+        let result = SettingsDerivedRefresh.compute(
+            config: config,
+            inputs: inputs,
+            previous: previous,
+            forceRefresh: true
+        )
+        XCTAssertEqual(result.model.family, .qwen435B)
+        XCTAssertTrue(result.modelError?.contains("missing sibling shards") == true)
+    }
+
     // MARK: - Pane routing
 
     func testEveryConfigFieldIsShownOnSomePane() {

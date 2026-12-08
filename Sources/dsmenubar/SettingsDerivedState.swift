@@ -99,6 +99,11 @@ enum SettingsDerivedRefresh {
                 // support GGUF was chosen, and the detected-model section
                 // shows it. Apply still refuses the selection.
                 modelResult = (GGUFModelInspector.profile(for: resolved), nil)
+            case .failure(.splitModel(let message)):
+                // Keep any detected profile (for example Qwen4-35B-A3B on a
+                // first shard missing sibling shards) while reporting the
+                // split error on the model row.
+                modelResult = (GGUFModelInspector.profile(for: resolved), message)
             case .failure(let error):
                 modelResult = (.unknown, error.message)
             }

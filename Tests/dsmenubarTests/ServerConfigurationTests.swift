@@ -471,6 +471,114 @@ final class ServerConfigurationTests: XCTestCase {
         XCTAssertEqual(normalized.visionPath, "/opt/ds4/gguf/vision.gguf")
     }
 
+    func testQwenNGramsInRAMRoundTripAndValidation() throws {
+        var config = ServerConfiguration.Config(
+            serverPath: "/opt/ds4/ds4-server",
+            modelPath: "/tmp/qwen4-35b.gguf"
+        )
+        config.qwenNGramsInRAM = true
+        config = config.storingCurrentModelProfile()
+
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(ServerConfiguration.Config.self, from: data)
+        XCTAssertTrue(decoded.qwenNGramsInRAM)
+
+        let qwen435B = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            contextLength: 1_048_576,
+            nextnPredictLayers: 1,
+            embeddingLength: 2_048,
+            hasNativeQwenNGrams: true
+        )
+        let restored = decoded.selectingModel(path: "/tmp/qwen4-35b.gguf", profile: qwen435B)
+        XCTAssertTrue(restored.qwenNGramsInRAM)
+        XCTAssertFalse(restored.restoringTuningDefaults(for: qwen435B).qwenNGramsInRAM)
+
+        let supportedTarget = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true
+        )
+        let unsupportedTarget = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: false
+        )
+        XCTAssertNil(config.validationErrors(modelProfile: qwen435B, launchTarget: supportedTarget)[.qwenNGramsInRAM])
+        XCTAssertTrue(
+            config.validationErrors(modelProfile: qwen435B, launchTarget: unsupportedTarget)[.qwenNGramsInRAM]?
+                .contains("cannot preload Qwen4-35B-A3B n-grams into RAM") == true
+        )
+
+        let withoutNGrams = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            hasNativeQwenNGrams: false
+        )
+        XCTAssertEqual(
+            config.validationErrors(modelProfile: withoutNGrams, launchTarget: supportedTarget)[.qwenNGramsInRAM],
+            "This GGUF does not include native BF16 n-grams to preload into RAM"
+        )
+        XCTAssertNil(
+            config.validationErrors(
+                modelProfile: .from(architecture: "glm5-next"),
+                launchTarget: unsupportedTarget
+            )[.qwenNGramsInRAM]
+        )
+    }
+
+    func testQwen435BConstraintsAndValidation() {
+        let qwen435B = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            contextLength: 1_048_576,
+            nextnPredictLayers: 1,
+            embeddingLength: 2_048,
+            hasNativeQwenNGrams: true
+        )
+        var config = ServerConfiguration.Config(
+            serverPath: "/opt/ds4/ds4-server",
+            modelPath: "/tmp/qwen4-35b.gguf"
+        )
+        config.qwenYarnFactor = .two
+        XCTAssertEqual(
+            config.integerConstraint(for: .ctxSize, modelProfile: qwen435B)?.maximum,
+            2_097_152
+        )
+        config.ctxSize = 262_144
+        XCTAssertEqual(
+            config.integerConstraint(for: .prefillChunk, modelProfile: qwen435B)?.maximum,
+            65_536
+        )
+        config.powerPercent = 90
+        config.prefillChunk = 100_000
+        config.visionEnabled = true
+        config.visionPath = "/tmp/mmproj.gguf"
+        config.qwenImageMaxTokens = 32
+        config.ssdStreamingEnabled = true
+
+        let errors = config.validationErrors(
+            modelProfile: qwen435B,
+            visionProfile: DS4VisionProfile(kind: .qwen38, architecture: "clip", projectionDimension: 2_048),
+            launchTarget: .unknown
+        )
+        XCTAssertNotNil(errors[.powerPercent])
+        XCTAssertNotNil(errors[.prefillChunk])
+        XCTAssertNotNil(errors[.qwenImageMaxTokens])
+        XCTAssertTrue(errors[.ssdStreamingEnabled]?.contains("cannot stream Qwen4-35B-A3B") == true)
+
+        var withExternalMTP = ServerConfiguration.Config(modelPath: "/tmp/qwen4-35b.gguf")
+        withExternalMTP.mtpMode = .dspark
+        withExternalMTP = withExternalMTP.storingCurrentModelProfile()
+        let repaired = withExternalMTP.selectingModel(path: "/tmp/qwen4-35b.gguf", profile: qwen435B)
+        XCTAssertEqual(repaired.mtpMode, .off)
+    }
+
     // MARK: - Tuning defaults
 
     func testRestoringTuningDefaultsPreservesOperationalSettings() {

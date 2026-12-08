@@ -21,19 +21,19 @@ enum DS4ServerCommand {
     /// The managed variables to scrub from the child environment for the given
     /// model family.
     ///
-    /// ds4 reads the managed variables only on Qwen3.8 paths (model
-    /// validation, Qwen vision encoding, and the Qwen MTP cycle), so known
-    /// non-Qwen families inherit them untouched. Unrecognized and support
-    /// profiles scrub every managed variable the app knows: it cannot rule out
-    /// that a ds4-server it does not match still reads them, and a stale
-    /// export must not steer a model the app could not classify.
+    /// ds4 reads the managed variables only on Qwen paths (model validation,
+    /// Qwen vision encoding, and the Qwen MTP cycle), so known non-Qwen
+    /// families inherit them untouched. Unrecognized and support profiles scrub
+    /// every managed variable the app knows: it cannot rule out that a
+    /// ds4-server it does not match still reads them, and a stale export must
+    /// not steer a model the app could not classify.
     ///
     /// The M4 tuning variables sit outside this list: a launch that sets them
     /// replaces inherited values, and other launches pass them through like
     /// any `DS4_*` export.
     static func managedEnvironmentKeys(for modelProfile: DS4ModelProfile) -> [String] {
         switch modelProfile.family {
-        case .qwen38, .unknown, .supportModel:
+        case .qwen38, .qwen435B, .unknown, .supportModel:
             return managedQwenEnvironmentKeys
         case .deepSeek, .deepSeek41, .glm52, .glm53Full, .glm53Flash, .glm5Full:
             return []
@@ -47,11 +47,13 @@ enum DS4ServerCommand {
         modelProfile: DS4ModelProfile = .unknown,
         target: DS4LaunchTarget = .unknown
     ) -> [String: String] {
-        guard modelProfile.family == .qwen38 else { return [:] }
-        var environment = DS4M4QwenTuning.environment(
-            routedExpertTypes: modelProfile.routedExpertTypes,
-            target: target
-        )
+        guard modelProfile.isQwen else { return [:] }
+        var environment = modelProfile.family == .qwen38
+            ? DS4M4QwenTuning.environment(
+                routedExpertTypes: modelProfile.routedExpertTypes,
+                target: target
+            )
+            : [:]
         if configuration.mtpMode == .embedded && modelProfile.supportsEmbeddedMTP {
             environment["DS4_QWEN4_MTP_DEPTH"] = configuration.qwenMTPDepth.environmentValue
         }
@@ -117,6 +119,11 @@ enum DS4ServerCommand {
         }
         if configuration.quality {
             args.append("--quality")
+        }
+        // Validation refuses n-gram preloading when unsupported, so a launch
+        // never reaches this gate closed; only the preview does.
+        if configuration.qwenNGramsInRAM && modelProfile.supportsQwenNGramsInRAM(on: target) {
+            args.append("--ngrams-in-ram")
         }
 
         if configuration.corsEnabled {
@@ -187,7 +194,9 @@ enum DS4ServerCommand {
         case .embedded where modelProfile.supportsEmbeddedMTP:
             args.append("--mtp")
             if configuration.mtpTiming { args.append("--mtp-timing") }
-            if configuration.mtpExactSampling { args.append("--mtp-exact-sampling") }
+            if configuration.mtpExactSampling && !modelProfile.alwaysUsesExactMTPSampling {
+                args.append("--mtp-exact-sampling")
+            }
         case .external where modelProfile.supportsExternalMTP && supportProfile.kind == .legacyMTP &&
             supportProfile.isCompatible(with: modelProfile):
             args += [

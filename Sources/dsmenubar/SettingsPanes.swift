@@ -138,7 +138,7 @@ extension SettingsView {
                 if modelProfile.supportsVision {
                     Toggle("Use vision encoder", isOn: $draft.visionEnabled)
                     pathRow("Vision encoder", field: .vision, errorKey: .visionPath, help: visionHelp)
-                    if modelProfile.family == .qwen38 && draft.visionEnabled {
+                    if modelProfile.isQwen && draft.visionEnabled {
                         integerRow(
                             "Maximum image tokens",
                             value: $draft.qwenImageMaxTokens,
@@ -147,13 +147,13 @@ extension SettingsView {
                         )
                     }
                 }
-                if modelProfile.family == .qwen38 {
+                if modelProfile.isQwen {
                     LabeledContent("Original BF16 n-grams") {
                         Text(modelProfile.hasNativeQwenNGrams == true ? "Included in model" : "Not detected")
                             .foregroundStyle(modelProfile.hasNativeQwenNGrams == true ? Color.secondary : Color.orange)
                     }
                     Text(modelProfile.hasNativeQwenNGrams == true
-                         ? "Current ds4 reads the n-gram table directly from the self-contained GGUF. Keep the model on a fast local SSD."
+                         ? "Current ds4 reads the n-gram table directly from the GGUF by default, or preloads it into host RAM when enabled in Performance. Keep the model on a fast local SSD."
                          : "ds4-server will validate the selected Qwen GGUF when it starts.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -247,13 +247,15 @@ extension SettingsView {
             )
 
             Section("Context") {
-                if modelProfile.family == .qwen38 {
+                if modelProfile.isQwen {
                     Picker("Qwen YaRN extension", selection: $draft.qwenYarnFactor) {
                         ForEach(QwenYarnFactor.allCases, id: \.self) { factor in
                             Text(factor.title).tag(factor)
                         }
                     }
-                    Text("DS4_QWEN4_YARN_FACTOR extends the native 262,144-token context. It can reduce quality on shorter prompts.")
+                    let nativeContext = (modelProfile.contextLength
+                        ?? (modelProfile.family == .qwen435B ? 1_048_576 : 262_144)).groupedText
+                    Text("DS4_QWEN4_YARN_FACTOR extends the native \(nativeContext)-token context. It can reduce quality on shorter prompts.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -315,6 +317,29 @@ extension SettingsView {
                 )
                 Toggle("Warm model weights at startup", isOn: $draft.warmWeights)
                 Toggle("Prefer exact kernels", isOn: $draft.quality)
+                if modelProfile.isQwen {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if modelProfile.supportsQwenNGramsInRAM(on: launchTarget) {
+                            Toggle("Preload BF16 n-grams into host RAM", isOn: $draft.qwenNGramsInRAM)
+                        } else {
+                            LabeledContent("Preload BF16 n-grams into host RAM") {
+                                Text(!launchTarget.serverSupportsQwenNGramsInRAM
+                                     ? "Unavailable with this ds4-server"
+                                     : "Unavailable for this GGUF")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(qwenNGramsInRAMHelp)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        if let error = validationErrors[.qwenNGramsInRAM] {
+                            validationLabel(error, for: .qwenNGramsInRAM)
+                        }
+                        if !modelProfile.supportsQwenNGramsInRAM(on: launchTarget) && draft.qwenNGramsInRAM {
+                            Button("Turn Off N-Gram Preloading") { draft.qwenNGramsInRAM = false }
+                        }
+                    }
+                }
             }
 
             Section {
@@ -323,7 +348,7 @@ extension SettingsView {
                         Toggle("Use SSD-backed model streaming", isOn: $draft.ssdStreamingEnabled)
                     } else {
                         LabeledContent("SSD-backed model streaming") {
-                            Text(modelProfile.family == .qwen38
+                            Text(modelProfile.isQwen
                                  ? "Unavailable with this ds4-server"
                                  : "Unavailable for \(modelProfile.displayName)")
                                 .foregroundStyle(.secondary)
@@ -451,7 +476,7 @@ extension SettingsView {
                         Text(embeddedMTPDraftDescription)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        if modelProfile.family == .qwen38 {
+                        if modelProfile.isQwen {
                             Picker("Draft depth", selection: $draft.qwenMTPDepth) {
                                 ForEach(QwenMTPDepth.allCases, id: \.self) { depth in
                                     Text(depth.title).tag(depth)
@@ -462,7 +487,19 @@ extension SettingsView {
                                 .foregroundStyle(.secondary)
                         }
                         Toggle("Record MTP timing", isOn: $draft.mtpTiming)
-                        Toggle("Use exact sampling", isOn: $draft.mtpExactSampling)
+                        if modelProfile.alwaysUsesExactMTPSampling {
+                            VStack(alignment: .leading, spacing: 4) {
+                                LabeledContent("Use exact sampling") {
+                                    Text("Always enabled")
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text("\(modelProfile.displayName) always uses exact sampling with embedded MTP.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Toggle("Use exact sampling", isOn: $draft.mtpExactSampling)
+                        }
                     }
                 }
             } else if modelProfile.supportsExternalMTP || modelProfile.supportsDSpark {
@@ -536,7 +573,7 @@ extension SettingsView {
     }
 
     var embeddedMTPDraftDescription: String {
-        if modelProfile.family == .qwen38 {
+        if modelProfile.isQwen {
             return "Qwen supports one or two embedded draft tokens. --mtp-draft controls legacy external MTP."
         }
         return "GLM uses its fixed built-in MTP cycle. --mtp-draft controls legacy external MTP."
@@ -708,6 +745,7 @@ extension SettingsView {
     var residentMemoryWarningLabel: some View {
         if let warning = modelProfile.residentMemoryWarning(
             ssdStreamingEnabled: draft.ssdStreamingEnabled,
+            qwenNGramsInRAM: draft.qwenNGramsInRAM,
             target: launchTarget
         ) {
             Label(warning, systemImage: "exclamationmark.triangle.fill")
@@ -932,9 +970,21 @@ extension SettingsView {
         switch modelProfile.family {
         case .glm53Flash: return "Optional GLM 5.3 Flash vision encoder GGUF; required when enabled"
         case .deepSeek41: return "Matching DeepSeek V4.1 Flash vision encoder GGUF; required when enabled"
-        case .qwen38: return "Qwen3-VL mmproj GGUF (clip / qwen3vl_merger); required when enabled"
+        case .qwen38, .qwen435B: return "Qwen3-VL mmproj GGUF (clip / qwen3vl_merger); required when enabled"
         default: return "Compatible vision GGUF; required when enabled"
         }
+    }
+
+    var qwenNGramsInRAMHelp: String {
+        if let bytes = modelProfile.qwenNGramByteCount {
+            let gib = (Double(bytes) / 1_073_741_824.0).formatted(
+                FloatingPointFormatStyle<Double>.number
+                    .precision(.fractionLength(2))
+                    .locale(.settingsNumbers)
+            )
+            return "Passes --ngrams-in-ram to keep the \(gib) GiB BF16 n-gram table in unified memory instead of reading rows from SSD."
+        }
+        return "Passes --ngrams-in-ram to keep the BF16 n-gram table in unified memory instead of reading rows from SSD."
     }
 
     var ssdCacheHelp: String {

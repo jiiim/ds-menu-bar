@@ -51,8 +51,9 @@ enum SettingsPane: String, CaseIterable, Hashable, Identifiable {
             return .model
         case .host, .port, .defaultTokens, .batchedSessions, .mixedPrefillQuantum:
             return .server
-        case .ctxSize, .prefillChunk, .threads, .powerPercent, .ssdStreamingEnabled,
-             .ssdStreamingCacheExperts, .ssdStreamingFullLayers, .ssdStreamingPreloadExperts:
+        case .ctxSize, .prefillChunk, .threads, .powerPercent, .qwenNGramsInRAM,
+             .ssdStreamingEnabled, .ssdStreamingCacheExperts, .ssdStreamingFullLayers,
+             .ssdStreamingPreloadExperts:
             return .performance
         case .kvDiskDir, .kvDiskSpaceMB, .kvCacheMinTokens, .kvCacheColdMaxTokens,
              .kvCacheContinuedIntervalTokens, .kvCacheBoundaryTrimTokens,

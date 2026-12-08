@@ -21,13 +21,18 @@ struct DS4LaunchTarget: Equatable, Sendable {
     var serverHasLegacyM4QwenKernels: Bool
     /// Qwen routed-expert streaming from SSD, also from antirez/ds4#1056.
     var serverStreamsQwenExperts: Bool
+    /// `--ngrams-in-ram`, which preloads the Qwen BF16 n-gram table into host
+    /// RAM instead of reading selected rows from disk.
+    var serverSupportsQwenNGramsInRAM: Bool = false
 
-    /// Nothing inspected: no M4 overrides, and no Qwen SSD streaming.
+    /// Nothing inspected: no M4 overrides, no Qwen SSD streaming, and no
+    /// Qwen n-gram preloading.
     static let unknown = Self(
         gpuIsM4: false,
         serverHasM4QwenDefaults: false,
         serverHasLegacyM4QwenKernels: false,
-        serverStreamsQwenExperts: false
+        serverStreamsQwenExperts: false,
+        serverSupportsQwenNGramsInRAM: false
     )
 
     static let m4QwenDefaultsMarker = Data("Apple M4\u{0}".utf8)
@@ -42,6 +47,7 @@ struct DS4LaunchTarget: Equatable, Sendable {
         Data("Apple M1 Max\u{0}".utf8),
     ]
     static let qwenExpertStreamingMarker = Data("ds4: Qwen SSD".utf8)
+    static let qwenNGramsInRAMMarker = Data("--ngrams-in-ram\u{0}".utf8)
 
     /// An unreadable executable reads as having none of these; the launch
     /// fails on it either way.
@@ -54,14 +60,16 @@ struct DS4LaunchTarget: Equatable, Sendable {
                 gpuIsM4: gpuIsM4,
                 serverHasM4QwenDefaults: false,
                 serverHasLegacyM4QwenKernels: false,
-                serverStreamsQwenExperts: false
+                serverStreamsQwenExperts: false,
+                serverSupportsQwenNGramsInRAM: false
             )
         }
         return Self(
             gpuIsM4: gpuIsM4,
             serverHasM4QwenDefaults: data.range(of: m4QwenDefaultsMarker) != nil,
             serverHasLegacyM4QwenKernels: legacyM4QwenKernelMarkers.contains { data.range(of: $0) != nil },
-            serverStreamsQwenExperts: data.range(of: qwenExpertStreamingMarker) != nil
+            serverStreamsQwenExperts: data.range(of: qwenExpertStreamingMarker) != nil,
+            serverSupportsQwenNGramsInRAM: data.range(of: qwenNGramsInRAMMarker) != nil
         )
     }
 }

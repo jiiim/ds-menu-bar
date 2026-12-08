@@ -12,6 +12,7 @@ enum DS4ModelFamily: String, Codable, Equatable {
     case deepSeek
     case deepSeek41
     case qwen38
+    case qwen435B
     case glm52
     case glm53Full
     case glm53Flash
@@ -43,6 +44,9 @@ struct DS4ModelProfile: Equatable {
     var embeddingLength: Int?
     var qwenNGramRowCount: Int?
     var qwenNGramRowDimension: Int?
+    /// Exact byte size of `per_layer_token_embd.weight` when native BF16
+    /// n-grams are detected.
+    var qwenNGramByteCount: UInt64?
     /// Nil when a profile was created without inspecting a GGUF. Inspected
     /// Qwen files are true only when they contain ds4's required BF16 table.
     var hasNativeQwenNGrams: Bool?
@@ -55,6 +59,10 @@ struct DS4ModelProfile: Equatable {
     /// Plain DeepSeek V4 uses the same architecture string, so this is read
     /// from the checkpoint variant metadata instead.
     var isFlashVisionExperimental: Bool
+    /// Non-nil when a split GGUF selection cannot be opened by ds4 (for
+    /// example, selecting shard 2 or 3, or missing sibling shards of a
+    /// three-part Qwen BF16 GGUF).
+    var splitModelError: String?
 
     init(
         family: DS4ModelFamily,
@@ -67,10 +75,12 @@ struct DS4ModelProfile: Equatable {
         embeddingLength: Int? = nil,
         qwenNGramRowCount: Int? = nil,
         qwenNGramRowDimension: Int? = nil,
+        qwenNGramByteCount: UInt64? = nil,
         hasNativeQwenNGrams: Bool? = nil,
         hasVisualRouterBiases: Bool = false,
         routedExpertTypes: Set<UInt32>? = nil,
-        isFlashVisionExperimental: Bool = false
+        isFlashVisionExperimental: Bool = false,
+        splitModelError: String? = nil
     ) {
         self.family = family
         self.architecture = architecture
@@ -82,10 +92,12 @@ struct DS4ModelProfile: Equatable {
         self.embeddingLength = embeddingLength
         self.qwenNGramRowCount = qwenNGramRowCount
         self.qwenNGramRowDimension = qwenNGramRowDimension
+        self.qwenNGramByteCount = qwenNGramByteCount
         self.hasNativeQwenNGrams = hasNativeQwenNGrams
         self.hasVisualRouterBiases = hasVisualRouterBiases
         self.routedExpertTypes = routedExpertTypes
         self.isFlashVisionExperimental = isFlashVisionExperimental
+        self.splitModelError = splitModelError
     }
 
     var displayName: String {
@@ -95,6 +107,7 @@ struct DS4ModelProfile: Equatable {
             return isPro ? "DeepSeek V4 Pro" : "DeepSeek V4"
         case .deepSeek41: return "DeepSeek V4.1 Flash"
         case .qwen38: return "Qwen3.8 Flash Next"
+        case .qwen435B: return "Qwen4-35B-A3B"
         case .glm52: return "GLM 5.2 (full)"
         case .glm53Full: return "GLM 5.3 (full)"
         case .glm53Flash: return "GLM 5.3 Flash"
@@ -113,15 +126,21 @@ struct DS4ModelProfile: Equatable {
         }
     }
 
+    var isQwen: Bool { family == .qwen38 || family == .qwen435B }
+
     var supportsEmbeddedMTP: Bool {
         switch family {
-        case .qwen38:
+        case .qwen38, .qwen435B:
             return (nextnPredictLayers ?? 0) > 0
         case .glm52, .glm53Full, .glm53Flash, .glm5Full:
             return (nextnPredictLayers ?? 0) > 0
         default:
             return false
         }
+    }
+    /// Qwen4-35B-A3B always enables exact sampling whenever `--mtp` is used.
+    var alwaysUsesExactMTPSampling: Bool {
+        family == .qwen435B && supportsEmbeddedMTP
     }
     /// True for DeepSeek V4 Pro. ds4 selects Pro by its shape: 61 layers and
     /// an embedding width of 7168, against 43 and 4096 for Flash.
@@ -142,42 +161,100 @@ struct DS4ModelProfile: Equatable {
     /// implementations require resident target weights.
     var supportsDSparkWithSSDStreaming: Bool { family == .deepSeek41 }
     var supportsBatchedEmbeddedMTP: Bool {
-        family == .qwen38 && supportsEmbeddedMTP
+        isQwen && supportsEmbeddedMTP
     }
     var supportsVision: Bool {
-        family == .glm53Flash || family == .deepSeek41 || family == .qwen38 ||
+        family == .glm53Flash || family == .deepSeek41 || isQwen ||
             isFlashVisionExperimental
     }
     /// Qwen streams routed experts only on ds4-server builds that have it.
     func supportsSSDStreaming(on target: DS4LaunchTarget) -> Bool {
-        family != .qwen38 || target.serverStreamsQwenExperts
+        !isQwen || target.serverStreamsQwenExperts
     }
-    /// A warning when the Qwen Q4 pack cannot load resident on this Mac: its
-    /// weights alone take 69.73 GiB, before context and runtime buffers.
+    /// Qwen can preload native BF16 n-grams into host RAM only when the
+    /// selected ds4-server accepts `--ngrams-in-ram` and the GGUF includes
+    /// native BF16 n-grams.
+    func supportsQwenNGramsInRAM(on target: DS4LaunchTarget) -> Bool {
+        isQwen && hasNativeQwenNGrams != false && target.serverSupportsQwenNGramsInRAM
+    }
+    /// A warning when the selected Qwen model (or its preloaded BF16 n-gram
+    /// table) cannot fit comfortably resident in this Mac's unified memory.
     func residentMemoryWarning(
         ssdStreamingEnabled: Bool,
+        qwenNGramsInRAM: Bool = false,
         target: DS4LaunchTarget,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> String? {
-        guard family == .qwen38,
-              !(ssdStreamingEnabled && supportsSSDStreaming(on: target)),
-              physicalMemoryBytes / (1_024 * 1_024 * 1_024) < 96,
-              let types = routedExpertTypes, !types.isEmpty,
-              types.isDisjoint(with: DS4M4QwenTuning.ExpertType.lowBit)
-        else { return nil }
-        let summary = "\(displayName) Q4 needs about 70 GiB for its weights alone, too much for this Mac's memory once context is added."
-        return target.serverStreamsQwenExperts
-            ? "\(summary) Turn on SSD streaming on the Performance pane, or choose the Q2 model."
-            : "\(summary) Choose the Q2 model, or update ds4-server to stream Q4 from SSD."
+        let memoryGiB = physicalMemoryBytes / (1_024 * 1_024 * 1_024)
+        let streaming = ssdStreamingEnabled && supportsSSDStreaming(on: target)
+        let preloadingNGrams = qwenNGramsInRAM && supportsQwenNGramsInRAM(on: target)
+
+        switch family {
+        case .qwen38:
+            let isQ4OrHigher: Bool
+            if let types = routedExpertTypes, !types.isEmpty {
+                isQ4OrHigher = types.isDisjoint(with: DS4M4QwenTuning.ExpertType.lowBit)
+            } else {
+                isQ4OrHigher = false
+            }
+            if !streaming && memoryGiB < 96 && isQ4OrHigher {
+                let summary = "\(displayName) Q4 needs about 70 GiB for its weights alone, too much for this Mac's memory once context is added."
+                return target.serverStreamsQwenExperts
+                    ? "\(summary) Turn on SSD streaming on the Performance pane, or choose the Q2 model."
+                    : "\(summary) Choose the Q2 model, or update ds4-server to stream Q4 from SSD."
+            }
+            if preloadingNGrams {
+                let ngramGiB = qwenNGramByteCount.map {
+                    UInt64(($0 + 536_870_912) / (1_024 * 1_024 * 1_024))
+                } ?? 48
+                let requiredGiB: UInt64 = streaming
+                    ? (ngramGiB + 24)
+                    : (isQ4OrHigher ? (70 + ngramGiB + 24) : (46 + ngramGiB + 24))
+                if memoryGiB < requiredGiB {
+                    return "Preloading \(displayName) BF16 n-grams adds about \(ngramGiB) GiB of host RAM, leaving little room on this Mac. Turn off n-gram preloading to read selected rows from disk."
+                }
+            }
+            return nil
+
+        case .qwen435B:
+            let isBF16 = routedExpertTypes?.contains(Self.bf16TensorType) == true
+            if !streaming {
+                if isBF16 && memoryGiB < 96 {
+                    let summary = "\(displayName) BF16 needs about 67 GiB for its weights alone, too much for this Mac's memory once context is added."
+                    return target.serverStreamsQwenExperts
+                        ? "\(summary) Turn on SSD streaming on the Performance pane, or choose the Q4 model."
+                        : "\(summary) Choose the Q4 model, or update ds4-server to stream BF16 from SSD."
+                }
+                if !isBF16, let types = routedExpertTypes, !types.isEmpty, memoryGiB < 36 {
+                    let summary = "\(displayName) Q4 needs about 23 GiB for its weights alone, leaving little room for context on this Mac."
+                    return target.serverStreamsQwenExperts
+                        ? "\(summary) Turn on SSD streaming on the Performance pane."
+                        : "\(summary) Update ds4-server to stream experts from SSD."
+                }
+            }
+            if preloadingNGrams {
+                let ngramGiB = qwenNGramByteCount.map {
+                    UInt64(($0 + 536_870_912) / (1_024 * 1_024 * 1_024))
+                } ?? 38
+                let requiredGiB: UInt64 = streaming ? 64 : (isBF16 ? 128 : 96)
+                if memoryGiB < requiredGiB {
+                    return "Preloading \(displayName) BF16 n-grams adds about \(ngramGiB) GiB of host RAM, leaving little room on this Mac. Turn off n-gram preloading to read selected rows from disk."
+                }
+            }
+            return nil
+
+        default:
+            return nil
+        }
     }
     /// Qwen fills its expert cache on demand: ds4 refuses full resident
     /// layers and preloaded experts for it and reads the cold option only on
     /// the DeepSeek and GLM paths.
-    var fillsSSDExpertCacheOnDemand: Bool { family == .qwen38 }
-    var supportsManualPrefill: Bool { family == .deepSeek || family == .qwen38 || family == .unknown }
+    var fillsSSDExpertCacheOnDemand: Bool { isQwen }
+    var supportsManualPrefill: Bool { family == .deepSeek || isQwen || family == .unknown }
     var requiresFullPower: Bool {
         switch family {
-        case .deepSeek41, .qwen38, .glm52, .glm53Full, .glm53Flash, .glm5Full: return true
+        case .deepSeek41, .qwen38, .qwen435B, .glm52, .glm53Full, .glm53Flash, .glm5Full: return true
         default: return false
         }
     }
@@ -216,6 +293,8 @@ struct DS4ModelProfile: Equatable {
     }
 
     static let unknown = Self(family: .unknown, architecture: nil)
+    static let bf16TensorType: UInt32 = 30
+    static let qwen435BEmbeddingLength = 2_048
     private static let proBlockCount = 61
     private static let proEmbeddingLength = 7_168
 
@@ -307,6 +386,7 @@ struct DS4TuningProfile: Codable, Equatable {
     var prefillChunk = 0
     var warmWeights = false
     var quality = false
+    var qwenNGramsInRAM = false
     var batchedSessions = 0
     var mixedPrefillQuantum = 128
     var ssdStreamingEnabled = false
@@ -363,6 +443,19 @@ struct DS4TuningProfile: Codable, Equatable {
             } else {
                 profile.prefillChunk = 2_048
             }
+        case .qwen435B:
+            // Qwen4-35B-A3B Q4 weights are 22.71 GiB with n-grams on disk, and
+            // 40 trunk layers with 2 KV heads keep context memory modest.
+            if memoryGiB >= 128 {
+                profile.ctxSize = 262_144
+                profile.prefillChunk = 0
+            } else if memoryGiB >= 64 {
+                profile.ctxSize = 262_144
+                profile.prefillChunk = 4_096
+            } else {
+                profile.ctxSize = 131_072
+                profile.prefillChunk = 2_048
+            }
         case .glm52, .glm53Full, .glm5Full:
             profile.ssdStreamingEnabled = true
             if family != .glm52 { profile.mixedPrefillQuantum = 1_024 }
@@ -391,7 +484,7 @@ struct DS4TuningProfile: Codable, Equatable {
         if modelProfile.family == .deepSeek41 {
             profile.mtpPath = Self.deepSeek41DSparkDefaultPath
         }
-        if modelProfile.family == .qwen38 && modelProfile.supportsEmbeddedMTP {
+        if modelProfile.isQwen && modelProfile.supportsEmbeddedMTP {
             profile.mtpMode = .embedded
             profile.qwenMTPDepth = .automatic
         }
@@ -410,6 +503,7 @@ struct DS4TuningProfile: Codable, Equatable {
         prefillChunk = try c.decodeIfPresent(Int.self, forKey: .prefillChunk) ?? prefillChunk
         warmWeights = try c.decodeIfPresent(Bool.self, forKey: .warmWeights) ?? warmWeights
         quality = try c.decodeIfPresent(Bool.self, forKey: .quality) ?? quality
+        qwenNGramsInRAM = try c.decodeIfPresent(Bool.self, forKey: .qwenNGramsInRAM) ?? qwenNGramsInRAM
         batchedSessions = try c.decodeIfPresent(Int.self, forKey: .batchedSessions) ?? batchedSessions
         mixedPrefillQuantum = try c.decodeIfPresent(Int.self, forKey: .mixedPrefillQuantum) ?? mixedPrefillQuantum
         ssdStreamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .ssdStreamingEnabled) ?? ssdStreamingEnabled
@@ -454,6 +548,7 @@ struct DS4TuningProfile: Codable, Equatable {
         prefillChunk = configuration.prefillChunk
         warmWeights = configuration.warmWeights
         quality = configuration.quality
+        qwenNGramsInRAM = configuration.qwenNGramsInRAM
         batchedSessions = configuration.batchedSessions
         mixedPrefillQuantum = configuration.mixedPrefillQuantum
         ssdStreamingEnabled = configuration.ssdStreamingEnabled
@@ -495,6 +590,7 @@ struct DS4TuningProfile: Codable, Equatable {
         configuration.prefillChunk = prefillChunk
         configuration.warmWeights = warmWeights
         configuration.quality = quality
+        configuration.qwenNGramsInRAM = qwenNGramsInRAM
         configuration.batchedSessions = batchedSessions
         configuration.mixedPrefillQuantum = mixedPrefillQuantum
         configuration.ssdStreamingEnabled = ssdStreamingEnabled
@@ -671,7 +767,7 @@ struct DS4VisionProfile: Equatable {
             return projectionDimension == DS4Checkpoint.deepSeek41VisionProjection
         case (.deepSeekVision, _) where model.isFlashVisionExperimental:
             return projectionDimension == DS4Checkpoint.flashVisionExperimentalProjection
-        case (.qwen38, .qwen38):
+        case (.qwen38, _) where model.isQwen:
             guard let projectionDimension, let embedding = model.embeddingLength else { return true }
             return projectionDimension == embedding
         default:
@@ -769,11 +865,13 @@ enum GGUFModelInspector {
 }
 
 private final class GGUFReader {
+    private let path: String
     private let handle: FileHandle
     private let fileSize: UInt64
     private var offset: UInt64 = 0
 
     init(path: String) throws {
+        self.path = path
         let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
         handle = try FileHandle(forReadingFrom: url)
         fileSize = try handle.seekToEnd()
@@ -782,9 +880,19 @@ private final class GGUFReader {
 
     deinit { try? handle.close() }
 
+    private static let qwenSplitFirstSuffix = "-00001-of-00003.gguf"
+
     func architectureProfile() throws -> DS4ModelProfile {
         let snapshot = try inspect()
+        let splitCount = snapshot.positiveInteger("split.count")
+        let splitNo = snapshot.nonnegativeInteger("split.no")
         guard let architecture = snapshot.string("general.architecture") else {
+            if splitCount == 3, let splitNo, splitNo > 0 {
+                var profile = DS4ModelProfile.unknown
+                profile.splitModelError =
+                    "Choose the first shard (\(Self.qwenSplitFirstSuffix)) of the three-part Qwen BF16 GGUF."
+                return profile
+            }
             throw ReaderError.invalidFile
         }
         var profile = DS4ModelProfile.from(architecture: architecture)
@@ -801,6 +909,10 @@ private final class GGUFReader {
                 profile = DS4ModelProfile(family: .glm52, architecture: prefix)
             }
         }
+        if profile.family == .qwen38,
+           snapshot.positiveInteger("qwen4exp.embedding_length") == DS4ModelProfile.qwen435BEmbeddingLength {
+            profile = DS4ModelProfile(family: .qwen435B, architecture: prefix, contextLength: 1_048_576)
+        }
         // ds4 reads the DeepSeek V4.1 shape under its Hugging Face config
         // names; the other families use the llama.cpp names.
         let shape = profile.family == .deepSeek41
@@ -816,21 +928,48 @@ private final class GGUFReader {
         profile.nextnPredictLayers = snapshot.nonnegativeInteger("\(prefix).nextn_predict_layers")
         profile.embeddingLength = snapshot.positiveInteger("\(prefix).\(shape.embedding)")
         profile.qwenNGramRowCount = snapshot.positiveInteger("qwen4exp.ple.row_count")
+            ?? Self.derivedQwenNGramRowCount(from: snapshot)
         profile.qwenNGramRowDimension = snapshot.positiveInteger("qwen4exp.embedding_length_per_layer_input")
-        if profile.family == .qwen38 {
-            if let dimensions = snapshot.qwenNGramDimensions,
+        if profile.isQwen {
+            var ngramDimensions = snapshot.qwenNGramDimensions
+            var ngramType = snapshot.qwenNGramType
+            var routedExpertTypes = snapshot.routedExpertTypes
+            if let splitCount {
+                let splitResult = inspectQwenSplitShards(
+                    firstShard: snapshot,
+                    splitCount: splitCount,
+                    splitNo: splitNo
+                )
+                profile.splitModelError = splitResult.error
+                if let mergedTypes = splitResult.routedExpertTypes {
+                    routedExpertTypes.formUnion(mergedTypes)
+                }
+                if let splitNGramDimensions = splitResult.ngramDimensions {
+                    ngramDimensions = splitNGramDimensions
+                    ngramType = splitResult.ngramType
+                }
+            }
+            if let dimensions = ngramDimensions,
                let rowCount = profile.qwenNGramRowCount,
                let rowDimension = profile.qwenNGramRowDimension {
-                profile.hasNativeQwenNGrams = snapshot.qwenNGramType == 30 &&
+                let valid = ngramType == DS4ModelProfile.bf16TensorType &&
                     dimensions.count == 2 &&
                     dimensions[0] == UInt64(rowDimension) &&
                     dimensions[1] >= UInt64(rowCount)
+                profile.hasNativeQwenNGrams = valid
+                if valid {
+                    let (elements, overflow1) = dimensions[0].multipliedReportingOverflow(by: dimensions[1])
+                    let (bytes, overflow2) = elements.multipliedReportingOverflow(by: 2)
+                    if !overflow1 && !overflow2 {
+                        profile.qwenNGramByteCount = bytes
+                    }
+                }
             } else {
                 profile.hasNativeQwenNGrams = false
             }
-            profile.routedExpertTypes = snapshot.routedExpertTypes.isEmpty
+            profile.routedExpertTypes = routedExpertTypes.isEmpty
                 ? nil
-                : snapshot.routedExpertTypes
+                : routedExpertTypes
         }
         profile.hasVisualRouterBiases = profile.family == .deepSeek41 &&
             profile.blockCount.map { snapshot.visualRouterLayers.isSuperset(of: 0..<$0) } == true
@@ -845,6 +984,93 @@ private final class GGUFReader {
                 snapshot.bool("deepseek4.vision.sidecar_required") == true
         }
         return profile
+    }
+
+    private struct QwenSplitResult {
+        var error: String?
+        var routedExpertTypes: Set<UInt32>?
+        var ngramDimensions: [UInt64]?
+        var ngramType: UInt32?
+    }
+
+    /// Mirrors `model_open_qwen_split` in ds4.c: a three-part Qwen BF16 GGUF
+    /// keeps the network weights in shards 1 and 2 and `per_layer_token_embd.weight`
+    /// alone in shard 3.
+    private func inspectQwenSplitShards(
+        firstShard: Snapshot,
+        splitCount: Int,
+        splitNo: Int?
+    ) -> QwenSplitResult {
+        guard splitCount == 3 else {
+            return QwenSplitResult(
+                error: "Only single-file or three-part split Qwen GGUF models are supported."
+            )
+        }
+        guard splitNo == 0, path.hasSuffix(Self.qwenSplitFirstSuffix) else {
+            return QwenSplitResult(
+                error: "Choose the first shard (\(Self.qwenSplitFirstSuffix)) of the three-part Qwen BF16 GGUF."
+            )
+        }
+        let stem = String(path.dropLast(Self.qwenSplitFirstSuffix.count))
+        let secondPath = stem + "-00002-of-00003.gguf"
+        let thirdPath = stem + "-00003-of-00003.gguf"
+        guard FileManager.default.isReadableRegularFile(atPath: secondPath),
+              FileManager.default.isReadableRegularFile(atPath: thirdPath) else {
+            return QwenSplitResult(
+                error: "This three-part Qwen BF16 GGUF is missing sibling shards. Keep all three shard files in the same folder."
+            )
+        }
+        guard let second = try? GGUFReader(path: secondPath).inspect(),
+              let third = try? GGUFReader(path: thirdPath).inspect() else {
+            return QwenSplitResult(
+                error: "This three-part Qwen BF16 GGUF has unreadable or invalid sibling shards."
+            )
+        }
+        guard second.positiveInteger("split.count") == 3,
+              second.nonnegativeInteger("split.no") == 1,
+              third.positiveInteger("split.count") == 3,
+              third.nonnegativeInteger("split.no") == 2 else {
+            return QwenSplitResult(
+                error: "This three-part Qwen BF16 GGUF has inconsistent shard headers."
+            )
+        }
+        if let expectedTensors = firstShard.positiveInteger("split.tensors.count") {
+            let total = firstShard.tensorCount + second.tensorCount + third.tensorCount
+            guard second.positiveInteger("split.tensors.count") == expectedTensors,
+                  third.positiveInteger("split.tensors.count") == expectedTensors,
+                  total == UInt64(expectedTensors) else {
+                return QwenSplitResult(
+                    error: "This three-part Qwen BF16 GGUF has inconsistent or incomplete shard headers."
+                )
+            }
+        }
+        guard third.tensorCount == 1, third.qwenNGramDimensions != nil else {
+            return QwenSplitResult(
+                error: "The third shard of this three-part Qwen BF16 GGUF does not contain the n-gram table."
+            )
+        }
+        return QwenSplitResult(
+            error: nil,
+            routedExpertTypes: second.routedExpertTypes,
+            ngramDimensions: third.qwenNGramDimensions,
+            ngramType: third.qwenNGramType
+        )
+    }
+
+    private static func derivedQwenNGramRowCount(from snapshot: Snapshot) -> Int? {
+        guard let offsets = snapshot.integerArrays["qwen4exp.ple.head_offsets"],
+              let sizes = snapshot.integerArrays["qwen4exp.ple.head_vocab_sizes"],
+              !offsets.isEmpty, offsets.count == sizes.count
+        else { return nil }
+        var maxEnd: UInt64 = 0
+        for (offset, size) in zip(offsets, sizes) {
+            guard size > 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(size)
+            guard !overflow else { return nil }
+            if end > maxEnd { maxEnd = end }
+        }
+        guard maxEnd > 0, maxEnd <= UInt64(Int.max) else { return nil }
+        return Int(maxEnd)
     }
 
     func visionProfile() throws -> DS4VisionProfile {
@@ -888,8 +1114,10 @@ private final class GGUFReader {
     }
 
     private struct Snapshot {
+        var tensorCount: UInt64 = 0
         var strings: [String: String] = [:]
         var integers: [String: Int] = [:]
+        var integerArrays: [String: [UInt64]] = [:]
         var booleans: [String: Bool] = [:]
         var qwenNGramDimensions: [UInt64]?
         var qwenNGramType: UInt32?
@@ -920,12 +1148,17 @@ private final class GGUFReader {
         guard tensorCount <= 10_000_000 else { throw ReaderError.valueTooLarge }
         let metadataCount = try readUInt64()
         guard metadataCount <= 1_000_000 else { throw ReaderError.invalidFile }
-        var snapshot = Snapshot()
+        var snapshot = Snapshot(tensorCount: tensorCount)
 
         for _ in 0..<metadataCount {
             let key = try readString()
             let type = try readUInt32()
-            if Self.profileMetadataKey(key) {
+            if Self.profileArrayMetadataKeys.contains(key),
+               GGUFValueType(rawValue: type) == .array {
+                if let values = try readUInt64ArrayIfSupported() {
+                    snapshot.integerArrays[key] = values
+                }
+            } else if Self.profileMetadataKey(key) {
                 switch GGUFValueType(rawValue: type) {
                 case .string:
                     snapshot.strings[key] = try readString()
@@ -987,6 +1220,11 @@ private final class GGUFReader {
         ".ffn_gate_exps.weight", ".ffn_up_exps.weight", ".ffn_down_exps.weight"
     ]
 
+    private static let profileArrayMetadataKeys: Set<String> = [
+        "qwen4exp.ple.head_offsets",
+        "qwen4exp.ple.head_vocab_sizes"
+    ]
+
     private static func profileMetadataKey(_ key: String) -> Bool {
         let exact: Set<String> = [
             "general.architecture", "general.version", "general.name", "general.basename",
@@ -996,7 +1234,8 @@ private final class GGUFReader {
             "clip.projector_type", "clip.vision.projection_dim",
             "qwen4exp.ple.row_count", "qwen4exp.embedding_length_per_layer_input",
             "deepseek41.max_position_embeddings", "deepseek41.num_hidden_layers",
-            "deepseek41.n_routed_experts", "deepseek41.hidden_size"
+            "deepseek41.n_routed_experts", "deepseek41.hidden_size",
+            "split.count", "split.no", "split.tensors.count"
         ]
         if exact.contains(key) { return true }
         return [
@@ -1115,6 +1354,44 @@ private final class GGUFReader {
         return Int(remainder[..<separator])
     }
 
+    private func readUInt64ArrayIfSupported() throws -> [UInt64]? {
+        let elementType = try readUInt32()
+        let count = try readUInt64()
+        guard count <= 100_000_000 else { throw ReaderError.valueTooLarge }
+        let valueType = GGUFValueType(rawValue: elementType)
+        let supported: Bool
+        switch valueType {
+        case .uint32, .int32, .uint64, .int64:
+            supported = count <= 64
+        default:
+            supported = false
+        }
+        guard supported, let valueType else {
+            try skipArrayBody(elementType: elementType, count: count, depth: 0)
+            return nil
+        }
+        var values: [UInt64] = []
+        values.reserveCapacity(Int(count))
+        var valid = true
+        for _ in 0..<count {
+            switch valueType {
+            case .uint32:
+                values.append(UInt64(try readUInt32()))
+            case .int32:
+                let signed = Int32(bitPattern: try readUInt32())
+                if signed < 0 { valid = false } else { values.append(UInt64(signed)) }
+            case .uint64:
+                values.append(try readUInt64())
+            case .int64:
+                let signed = Int64(bitPattern: try readUInt64())
+                if signed < 0 { valid = false } else { values.append(UInt64(signed)) }
+            default:
+                valid = false
+            }
+        }
+        return valid ? values : nil
+    }
+
     private func readString() throws -> String {
         let length = try readUInt64()
         guard length <= 1_048_576 else { throw ReaderError.valueTooLarge }
@@ -1145,14 +1422,18 @@ private final class GGUFReader {
             let elementType = try readUInt32()
             let count = try readUInt64()
             guard count <= 100_000_000 else { throw ReaderError.valueTooLarge }
-            if let elementSize = fixedWidth(for: elementType) {
-                let bytes = count.multipliedReportingOverflow(by: elementSize)
-                guard !bytes.overflow else { throw ReaderError.valueTooLarge }
-                try skip(length: bytes.partialValue)
-            } else {
-                for _ in 0..<count {
-                    try skipValue(type: elementType, depth: depth + 1)
-                }
+            try skipArrayBody(elementType: elementType, count: count, depth: depth)
+        }
+    }
+
+    private func skipArrayBody(elementType: UInt32, count: UInt64, depth: Int) throws {
+        if let elementSize = fixedWidth(for: elementType) {
+            let bytes = count.multipliedReportingOverflow(by: elementSize)
+            guard !bytes.overflow else { throw ReaderError.valueTooLarge }
+            try skip(length: bytes.partialValue)
+        } else {
+            for _ in 0..<count {
+                try skipValue(type: elementType, depth: depth + 1)
             }
         }
     }

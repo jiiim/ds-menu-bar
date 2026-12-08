@@ -1693,6 +1693,174 @@ final class ModelSupportTests: XCTestCase {
         )
     }
 
+    func testQwen435BDetectionAndNativeNGramsFromHeadMetadata() throws {
+        let modelURL = temporaryURL()
+        try makeGGUF(
+            architecture: "qwen4exp",
+            uint32Metadata: [
+                "qwen4exp.embedding_length": 2_048,
+                "qwen4exp.context_length": 1_048_576,
+                "qwen4exp.block_count": 40,
+                "qwen4exp.expert_count": 256,
+                "qwen4exp.nextn_predict_layers": 1,
+                "qwen4exp.embedding_length_per_layer_input": 128,
+            ],
+            uint32ArrayMetadata: [
+                "qwen4exp.ple.head_offsets": [0, 10_000],
+                "qwen4exp.ple.head_vocab_sizes": [10_000, 15_000],
+            ],
+            tensorDimensions: [
+                "blk.0.ffn_gate_exps.weight": [512, 2_048, 256],
+                "per_layer_token_embd.weight": [128, 25_000],
+            ],
+            tensorTypes: [
+                "blk.0.ffn_gate_exps.weight": 12,
+                "per_layer_token_embd.weight": 30,
+            ]
+        ).write(to: modelURL)
+        defer { try? FileManager.default.removeItem(at: modelURL) }
+
+        let profile = GGUFModelInspector.profile(for: modelURL.path)
+        XCTAssertEqual(profile.family, .qwen435B)
+        XCTAssertEqual(profile.displayName, "Qwen4-35B-A3B")
+        XCTAssertTrue(profile.isQwen)
+        XCTAssertEqual(profile.contextLength, 1_048_576)
+        XCTAssertEqual(profile.embeddingLength, 2_048)
+        XCTAssertTrue(profile.supportsEmbeddedMTP)
+        XCTAssertTrue(profile.supportsBatchedEmbeddedMTP)
+        XCTAssertTrue(profile.alwaysUsesExactMTPSampling)
+        XCTAssertTrue(profile.supportsVision)
+        XCTAssertTrue(profile.supportsManualPrefill)
+        XCTAssertTrue(profile.requiresFullPower)
+        XCTAssertTrue(profile.fillsSSDExpertCacheOnDemand)
+        XCTAssertEqual(profile.qwenNGramRowCount, 25_000)
+        XCTAssertEqual(profile.hasNativeQwenNGrams, true)
+        XCTAssertEqual(profile.qwenNGramByteCount, 128 * 25_000 * 2)
+        XCTAssertEqual(profile.routedExpertTypes, [12])
+
+        let vision2048 = DS4VisionProfile(
+            kind: .qwen38,
+            architecture: "clip",
+            projectionDimension: 2_048
+        )
+        let vision2560 = DS4VisionProfile(
+            kind: .qwen38,
+            architecture: "clip",
+            projectionDimension: 2_560
+        )
+        let qwen38 = DS4ModelProfile(
+            family: .qwen38,
+            architecture: "qwen4exp",
+            embeddingLength: 2_560
+        )
+        XCTAssertTrue(vision2048.isCompatible(with: profile))
+        XCTAssertFalse(vision2560.isCompatible(with: profile))
+        XCTAssertTrue(vision2560.isCompatible(with: qwen38))
+        XCTAssertFalse(vision2048.isCompatible(with: qwen38))
+    }
+
+    func testThreePartQwen435BSplitBF16InspectionAndValidation() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dsmenubar-qwen-split-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let shard1 = directory.appendingPathComponent("Qwen4-35B-A3B-BF16-00001-of-00003.gguf")
+        let shard2 = directory.appendingPathComponent("Qwen4-35B-A3B-BF16-00002-of-00003.gguf")
+        let shard3 = directory.appendingPathComponent("Qwen4-35B-A3B-BF16-00003-of-00003.gguf")
+
+        try makeGGUF(
+            architecture: "qwen4exp",
+            uint16Metadata: ["split.count": 3, "split.no": 0],
+            uint32Metadata: [
+                "split.tensors.count": 3,
+                "qwen4exp.embedding_length": 2_048,
+                "qwen4exp.context_length": 1_048_576,
+                "qwen4exp.nextn_predict_layers": 1,
+                "qwen4exp.embedding_length_per_layer_input": 128,
+            ],
+            uint32ArrayMetadata: [
+                "qwen4exp.ple.head_offsets": [0],
+                "qwen4exp.ple.head_vocab_sizes": [25_000],
+            ],
+            tensorDimensions: ["blk.0.ffn_gate_exps.weight": [512, 2_048, 256]],
+            tensorTypes: ["blk.0.ffn_gate_exps.weight": 30]
+        ).write(to: shard1)
+
+        try makeGGUF(
+            architecture: nil,
+            uint16Metadata: ["split.count": 3, "split.no": 1],
+            uint32Metadata: ["split.tensors.count": 3],
+            tensorDimensions: ["blk.20.ffn_down_exps.weight": [2_048, 512, 256]],
+            tensorTypes: ["blk.20.ffn_down_exps.weight": 30]
+        ).write(to: shard2)
+
+        try makeGGUF(
+            architecture: nil,
+            uint16Metadata: ["split.count": 3, "split.no": 2],
+            uint32Metadata: ["split.tensors.count": 3],
+            tensorDimensions: ["per_layer_token_embd.weight": [128, 25_000]],
+            tensorTypes: ["per_layer_token_embd.weight": 30]
+        ).write(to: shard3)
+
+        let complete = GGUFModelInspector.profile(for: shard1.path)
+        XCTAssertEqual(complete.family, .qwen435B)
+        XCTAssertNil(complete.splitModelError)
+        XCTAssertEqual(complete.hasNativeQwenNGrams, true)
+        XCTAssertEqual(complete.qwenNGramByteCount, 128 * 25_000 * 2)
+        XCTAssertEqual(complete.routedExpertTypes, [30])
+        XCTAssertNil(DS4SelectionValidation.modelError(for: shard1.path))
+
+        for nonFirst in [shard2, shard3] {
+            let error = DS4SelectionValidation.modelError(for: nonFirst.path)
+            XCTAssertTrue(error?.contains("-00001-of-00003.gguf") == true, "\(String(describing: error))")
+        }
+
+        try FileManager.default.removeItem(at: shard3)
+        let incomplete = GGUFModelInspector.profile(for: shard1.path)
+        XCTAssertEqual(incomplete.family, .qwen435B)
+        XCTAssertTrue(incomplete.splitModelError?.contains("missing sibling shards") == true)
+        XCTAssertEqual(DS4SelectionValidation.modelError(for: shard1.path), incomplete.splitModelError)
+        let config = ServerConfiguration.Config(serverPath: "/opt/ds4/ds4-server", modelPath: shard1.path)
+        XCTAssertEqual(config.validationErrors(modelProfile: incomplete)[.modelPath], incomplete.splitModelError)
+    }
+
+    func testQwen435BTuningDefaultsAdaptToUnifiedMemory() {
+        let gib = UInt64(1_024 * 1_024 * 1_024)
+        let large = DS4TuningProfile.defaults(for: .qwen435B, physicalMemoryBytes: 128 * gib)
+        XCTAssertEqual(large.ctxSize, 262_144)
+        XCTAssertEqual(large.prefillChunk, 0)
+        XCTAssertFalse(large.qwenNGramsInRAM)
+
+        let medium = DS4TuningProfile.defaults(for: .qwen435B, physicalMemoryBytes: 64 * gib)
+        XCTAssertEqual(medium.ctxSize, 262_144)
+        XCTAssertEqual(medium.prefillChunk, 4_096)
+
+        let small = DS4TuningProfile.defaults(for: .qwen435B, physicalMemoryBytes: 36 * gib)
+        XCTAssertEqual(small.ctxSize, 131_072)
+        XCTAssertEqual(small.prefillChunk, 2_048)
+
+        let withMTP = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            contextLength: 1_048_576,
+            nextnPredictLayers: 1
+        )
+        XCTAssertEqual(
+            DS4TuningProfile.defaults(for: withMTP, physicalMemoryBytes: 64 * gib).mtpMode,
+            .embedded
+        )
+        let withoutMTP = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            contextLength: 1_048_576
+        )
+        XCTAssertEqual(
+            DS4TuningProfile.defaults(for: withoutMTP, physicalMemoryBytes: 64 * gib).mtpMode,
+            .off
+        )
+    }
+
     private func inspect(architecture: String) throws -> DS4ModelProfile {
         let url = temporaryURL()
         try makeGGUF(architecture: architecture).write(to: url)
@@ -1701,10 +1869,12 @@ final class ModelSupportTests: XCTestCase {
     }
 
     private func makeGGUF(
-        architecture: String,
+        architecture: String?,
         tensorNames: [String] = [],
         stringMetadata: [String: String] = [:],
+        uint16Metadata: [String: UInt16] = [:],
         uint32Metadata: [String: UInt32] = [:],
+        uint32ArrayMetadata: [String: [UInt32]] = [:],
         boolMetadata: [String: Bool] = [:],
         tensorDimensions: [String: [UInt64]] = [:],
         tensorTypes: [String: UInt32] = [:]
@@ -1712,22 +1882,40 @@ final class ModelSupportTests: XCTestCase {
         var data = Data([0x47, 0x47, 0x55, 0x46]) // GGUF
         append(UInt32(3), to: &data)
         append(UInt64(tensorNames.count + tensorDimensions.count), to: &data)
+        let archCount = architecture == nil ? 0 : 1
         append(
-            UInt64(1 + stringMetadata.count + uint32Metadata.count + boolMetadata.count),
+            UInt64(
+                archCount + stringMetadata.count + uint16Metadata.count +
+                    uint32Metadata.count + uint32ArrayMetadata.count + boolMetadata.count
+            ),
             to: &data
         )
-        append(utf8: "general.architecture", to: &data)
-        append(UInt32(8), to: &data) // GGUF_TYPE_STRING
-        append(utf8: architecture, to: &data)
+        if let architecture {
+            append(utf8: "general.architecture", to: &data)
+            append(UInt32(8), to: &data) // GGUF_TYPE_STRING
+            append(utf8: architecture, to: &data)
+        }
         for (key, value) in stringMetadata {
             append(utf8: key, to: &data)
             append(UInt32(8), to: &data)
             append(utf8: value, to: &data)
         }
+        for (key, value) in uint16Metadata {
+            append(utf8: key, to: &data)
+            append(UInt32(2), to: &data) // GGUF_TYPE_UINT16
+            data.append(contentsOf: withUnsafeBytes(of: value.littleEndian, Array.init))
+        }
         for (key, value) in uint32Metadata {
             append(utf8: key, to: &data)
             append(UInt32(4), to: &data)
             append(value, to: &data)
+        }
+        for (key, values) in uint32ArrayMetadata {
+            append(utf8: key, to: &data)
+            append(UInt32(9), to: &data) // GGUF_TYPE_ARRAY
+            append(UInt32(4), to: &data) // GGUF_TYPE_UINT32
+            append(UInt64(values.count), to: &data)
+            for value in values { append(value, to: &data) }
         }
         for (key, value) in boolMetadata {
             append(utf8: key, to: &data)
