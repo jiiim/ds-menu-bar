@@ -270,6 +270,26 @@ struct DS4ModelProfile: Equatable {
             return nil
         }
     }
+    /// The largest context this model is given by default when the Mac's
+    /// memory rules out its native one. Qwen4-35B BF16 weights are 66.92 GiB,
+    /// and the native context adds about 50 GiB: together more than a 128 GB
+    /// Mac's GPU working set.
+    func memoryLimitedContext(
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> Int? {
+        guard family == .qwen435B, hasBF16Experts,
+              physicalMemoryBytes < 192 * 1_024 * 1_024 * 1_024 else { return nil }
+        return 262_144
+    }
+    /// A warning when the entered context exceeds `memoryLimitedContext`.
+    func contextMemoryWarning(
+        ctxSize: Int,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> String? {
+        guard let limit = memoryLimitedContext(physicalMemoryBytes: physicalMemoryBytes),
+              ctxSize > limit else { return nil }
+        return "\(displayName) BF16 above \(limit.groupedText) tokens can push this Mac into swap and slow generation severely. Lower the context size, or choose the Q4 model."
+    }
     private func nGramPreloadWarning(ngramGiB: UInt64, weightsGiB: UInt64, memoryGiB: UInt64) -> String {
         let consequence = ngramGiB + weightsGiB > memoryGiB
             ? "which together with the model's weights is more than this Mac has"
@@ -504,11 +524,8 @@ struct DS4TuningProfile: Codable, Equatable {
             for: modelProfile.family,
             physicalMemoryBytes: physicalMemoryBytes
         )
-        // Qwen4-35B BF16 weights are 66.92 GiB, and the native context adds
-        // about 50 GiB: together more than a 128 GB Mac's GPU working set.
-        if modelProfile.family == .qwen435B && modelProfile.hasBF16Experts &&
-            physicalMemoryBytes < 192 * 1_024 * 1_024 * 1_024 {
-            profile.ctxSize = min(profile.ctxSize, 262_144)
+        if let limit = modelProfile.memoryLimitedContext(physicalMemoryBytes: physicalMemoryBytes) {
+            profile.ctxSize = min(profile.ctxSize, limit)
         }
         if let contextLength = modelProfile.contextLength, contextLength > 0 {
             profile.ctxSize = min(profile.ctxSize, contextLength)

@@ -1873,6 +1873,15 @@ final class ModelSupportTests: XCTestCase {
         XCTAssertEqual(context(bf16, 192), 1_048_576)
         XCTAssertEqual(context(bf16, 48), 131_072)
         XCTAssertEqual(context(q4, 128), 1_048_576)
+
+        func warning(_ model: DS4ModelProfile, _ ctxSize: Int, _ memory: UInt64) -> String? {
+            model.contextMemoryWarning(ctxSize: ctxSize, physicalMemoryBytes: memory * gib)
+        }
+        XCTAssertNotNil(warning(bf16, 262_145, 128))
+        XCTAssertNotNil(warning(bf16, 1_048_576, 128))
+        XCTAssertNil(warning(bf16, 262_144, 128))
+        XCTAssertNil(warning(bf16, 1_048_576, 192))
+        XCTAssertNil(warning(q4, 1_048_576, 128))
     }
 
     func testQwen435BTuningDefaultsAdaptToUnifiedMemory() {

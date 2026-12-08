@@ -267,6 +267,9 @@ extension SettingsView {
                     errorKey: .ctxSize,
                     note: "Larger contexts require more memory. Think Max requires at least 393,216 tokens."
                 )
+                if let warning = modelProfile.contextMemoryWarning(ctxSize: draft.ctxSize) {
+                    memoryWarningLabel(warning)
+                }
                 if modelProfile.supportsManualPrefill {
                     integerRow(
                         "Prefill chunk",
@@ -756,10 +759,14 @@ extension SettingsView {
             qwenNGramsInRAM: draft.qwenNGramsInRAM,
             target: launchTarget
         ) {
-            Label(warning, systemImage: "exclamationmark.triangle.fill")
-                .font(.footnote)
-                .foregroundStyle(.orange)
+            memoryWarningLabel(warning)
         }
+    }
+
+    func memoryWarningLabel(_ warning: String) -> some View {
+        Label(warning, systemImage: "exclamationmark.triangle.fill")
+            .font(.footnote)
+            .foregroundStyle(.orange)
     }
 
     /// A number with an optional `GB` suffix, shown grouped like an integer
