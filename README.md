@@ -76,24 +76,24 @@ instructions and model-format information. DS Menu Bar does not include
 ### ds4-server version compatibility
 
 > [!IMPORTANT]
-> At the time of the DS Menu Bar v0.0.16 release, DwarfStar does not publish
-> versioned releases. Compatibility is therefore tracked against specific
-> commits on its `main` branch, and DS Menu Bar is updated as upstream changes
-> are reviewed. The latest known compatible commit is
-> [`b3f5018`](https://github.com/antirez/ds4/commit/b3f50180ec2c7324892be1f50bc83555ccb8d5e7)
-> (November 3, 2026). Newer versions of `ds4-server` may also work, but
+> DwarfStar does not publish versioned releases. Compatibility is therefore
+> tracked against specific commits on its `main` branch, and DS Menu Bar is
+> updated as upstream changes are reviewed. The latest known compatible commit
+> is [`9004a48`](https://github.com/antirez/ds4/commit/9004a48bf9a0a1ef18ebb60b0ac5bd709d89341e)
+> (December 7, 2026). Newer versions of `ds4-server` may also work, but
 > compatibility is not guaranteed.
 
 ## Supported models
 
 DS Menu Bar recognizes DwarfStar GGUFs for DeepSeek V4 Flash and single-file
-DeepSeek V4 Pro, DeepSeek V4.1 Flash, Qwen3.8 Flash Next, GLM 5.2 (full),
+DeepSeek V4 Pro, DeepSeek V4.1 Flash, Qwen3.8 Flash Next, Qwen4-35B-A3B
+(single-file Q4/BF16 and three-part BF16 GGUF via shard 1), GLM 5.2 (full),
 GLM 5.3 (full), and GLM 5.3 Flash, along with their applicable DwarfStar
 support files.
 
-Distributed and split-model configurations, including the split DeepSeek V4
-Pro pipeline, are not supported. DwarfStar-specific GGUFs are required;
-arbitrary GGUF models are not supported.
+Distributed and multi-node split-model configurations, including the split
+DeepSeek V4 Pro pipeline, are not supported. DwarfStar-specific GGUFs are
+required; arbitrary GGUF models are not supported.
 
 ## Install
 
@@ -196,8 +196,9 @@ current pane, up to the height of the screen. Return applies and Esc reverts.
 - **Server**: the HTTP host and port, browser client access, the default
   output token limit, and resident session batching.
 - **Performance**: context size, prefill chunk, GPU power limit, CPU helper
-  threads, kernel selection, and SSD-backed model streaming for models that
-  do not fit comfortably in available unified memory.
+  threads, kernel selection, optional Qwen BF16 n-gram host RAM preloading, and
+  SSD-backed model streaming for models that do not fit comfortably in
+  available unified memory.
 - **KV Cache**: optional disk checkpoints so later prompts and restarted
   sessions can reuse compatible prefixes, with a disk budget and checkpoint
   policies.
