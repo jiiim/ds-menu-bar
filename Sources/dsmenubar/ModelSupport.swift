@@ -176,11 +176,11 @@ struct DS4ModelProfile: Equatable {
         family == .glm53Flash || family == .deepSeek41 || isQwen ||
             isFlashVisionExperimental
     }
-    /// Qwen streams routed experts only on single-file GGUFs and ds4-server
-    /// builds that have it. ds4 refuses `--ssd-streaming` on the three-part
-    /// split BF16 GGUF.
+    /// Qwen streams routed experts only when they are quantized, from a
+    /// single-file GGUF, on ds4-server builds that have it. ds4 refuses
+    /// `--ssd-streaming` for BF16 experts and for split GGUFs.
     func supportsSSDStreaming(on target: DS4LaunchTarget) -> Bool {
-        if isSplitQwenModel { return false }
+        if isSplitQwenModel || (isQwen && hasBF16Experts) { return false }
         return !isQwen || target.serverStreamsQwenExperts
     }
     /// Qwen can preload native BF16 n-grams into host RAM only when the
@@ -218,12 +218,16 @@ struct DS4ModelProfile: Equatable {
             if preloadingNGrams {
                 let ngramGiB = qwenNGramByteCount.map {
                     UInt64(($0 + 536_870_912) / (1_024 * 1_024 * 1_024))
-                } ?? 48
-                let requiredGiB: UInt64 = streaming
-                    ? (ngramGiB + 24)
-                    : (isQ4OrHigher ? (70 + ngramGiB + 24) : (46 + ngramGiB + 24))
+                } ?? 95
+                // ds4 sizes the streaming expert cache without counting the
+                // table, so streaming does not lower what preloading needs.
+                let requiredGiB: UInt64 = (isQ4OrHigher ? 70 : 46) + ngramGiB + 24
                 if memoryGiB < requiredGiB {
-                    return "Preloading \(displayName) BF16 n-grams adds about \(ngramGiB) GiB of host RAM, leaving little room on this Mac. Turn off n-gram preloading to read selected rows from disk."
+                    return nGramPreloadWarning(
+                        ngramGiB: ngramGiB,
+                        weightsGiB: isQ4OrHigher ? 70 : 42,
+                        memoryGiB: memoryGiB
+                    )
                 }
             }
             return nil
@@ -235,13 +239,7 @@ struct DS4ModelProfile: Equatable {
                     let consequence = memoryGiB < 96
                         ? "too much for this Mac's memory once context is added"
                         : "leaving little room for context on this Mac"
-                    let summary = "\(displayName) BF16 needs about 67 GiB for its weights alone, \(consequence)."
-                    if isSplitQwenModel {
-                        return "\(summary) Use a single-file BF16 GGUF to stream from SSD, or choose the Q4 model."
-                    }
-                    return target.serverStreamsQwenExperts
-                        ? "\(summary) Turn on SSD streaming on the Performance pane, or choose the Q4 model."
-                        : "\(summary) Choose the Q4 model, or update ds4-server to stream BF16 from SSD."
+                    return "\(displayName) BF16 needs about 67 GiB for its weights alone, \(consequence). Choose the Q4 model."
                 }
                 if !isBF16, let types = routedExpertTypes, !types.isEmpty, memoryGiB < 36 {
                     let summary = "\(displayName) Q4 needs about 23 GiB for its weights alone, leaving little room for context on this Mac."
@@ -256,11 +254,14 @@ struct DS4ModelProfile: Equatable {
                 } ?? 38
                 // BF16 weights (66.92 GiB) + n-grams (38.15 GiB) = 105.07 GiB
                 // before macOS and context, which is tight even on 128 GB Macs.
-                let requiredGiB: UInt64 = streaming
-                    ? (isBF16 ? 96 : 64)
-                    : (isBF16 ? 160 : 96)
+                // As above, streaming does not lower the requirement.
+                let requiredGiB: UInt64 = isBF16 ? 160 : 96
                 if memoryGiB < requiredGiB {
-                    return "Preloading \(displayName) BF16 n-grams adds about \(ngramGiB) GiB of host RAM, leaving little room on this Mac. Turn off n-gram preloading to read selected rows from disk."
+                    return nGramPreloadWarning(
+                        ngramGiB: ngramGiB,
+                        weightsGiB: isBF16 ? 67 : 23,
+                        memoryGiB: memoryGiB
+                    )
                 }
             }
             return nil
@@ -268,6 +269,12 @@ struct DS4ModelProfile: Equatable {
         default:
             return nil
         }
+    }
+    private func nGramPreloadWarning(ngramGiB: UInt64, weightsGiB: UInt64, memoryGiB: UInt64) -> String {
+        let consequence = ngramGiB + weightsGiB > memoryGiB
+            ? "which together with the model's weights is more than this Mac has"
+            : "leaving little room on this Mac"
+        return "Preloading \(displayName) BF16 n-grams adds about \(ngramGiB) GiB of host RAM, \(consequence). Turn off n-gram preloading to read selected rows from disk."
     }
     /// Qwen fills its expert cache on demand: ds4 refuses full resident
     /// layers and preloaded experts for it and reads the cold option only on

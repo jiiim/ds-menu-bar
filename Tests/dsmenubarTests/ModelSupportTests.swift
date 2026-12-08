@@ -1828,7 +1828,7 @@ final class ModelSupportTests: XCTestCase {
         streamingConfig.ssdStreamingEnabled = true
         XCTAssertTrue(
             streamingConfig.validationErrors(modelProfile: complete, launchTarget: streamingTarget)[.ssdStreamingEnabled]?
-                .contains("single-file GGUF") == true
+                .contains("cannot stream BF16 experts") == true
         )
         let splitArgs = DS4ServerCommand.arguments(
             configuration: streamingConfig,

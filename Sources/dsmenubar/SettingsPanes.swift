@@ -350,11 +350,7 @@ extension SettingsView {
                         Toggle("Use SSD-backed model streaming", isOn: $draft.ssdStreamingEnabled)
                     } else {
                         LabeledContent("SSD-backed model streaming") {
-                            Text(modelProfile.isSplitQwenModel
-                                 ? "Unavailable for split GGUF"
-                                 : modelProfile.isQwen
-                                   ? "Unavailable with this ds4-server"
-                                   : "Unavailable for \(modelProfile.displayName)")
+                            Text(ssdStreamingUnavailableReason)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -985,6 +981,13 @@ extension SettingsView {
         case .qwen38, .qwen435B: return "Qwen3-VL mmproj GGUF (clip / qwen3vl_merger); required when enabled"
         default: return "Compatible vision GGUF; required when enabled"
         }
+    }
+
+    var ssdStreamingUnavailableReason: String {
+        guard modelProfile.isQwen else { return "Unavailable for \(modelProfile.displayName)" }
+        if modelProfile.hasBF16Experts { return "Unavailable for BF16 experts" }
+        if modelProfile.isSplitQwenModel { return "Unavailable for split GGUF" }
+        return "Unavailable with this ds4-server"
     }
 
     var qwenNGramsInRAMHelp: String {

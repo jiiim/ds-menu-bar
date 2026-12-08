@@ -934,7 +934,9 @@ extension ServerConfiguration.Config {
 
         if ssdStreamingEnabled {
             if modelProfile.isKnown && !modelProfile.supportsSSDStreaming(on: launchTarget) {
-                if modelProfile.isSplitQwenModel {
+                if modelProfile.isQwen && modelProfile.hasBF16Experts {
+                    errors[.ssdStreamingEnabled] = "ds4-server cannot stream BF16 experts from SSD; turn off SSD streaming or use a quantized \(modelProfile.displayName) GGUF"
+                } else if modelProfile.isSplitQwenModel {
                     errors[.ssdStreamingEnabled] = "Routed-expert SSD streaming requires a single-file GGUF; turn off SSD streaming or use a single-file \(modelProfile.displayName) GGUF"
                 } else if modelProfile.isQwen {
                     errors[.ssdStreamingEnabled] = "This ds4-server cannot stream \(modelProfile.displayName) from SSD; update ds4-server or turn off SSD streaming"

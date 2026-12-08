@@ -157,23 +157,21 @@ final class M4QwenTuningTests: XCTestCase {
             isSplitQwenModel: true
         )
 
-        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64)).contains("Turn on SSD streaming"))
-        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 96)).contains("Turn on SSD streaming"))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64)).contains("too much for this Mac's memory"))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 96)).contains("little room for context"))
-        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64, on: target())).contains("update ds4-server"))
-        XCTAssertNil(warning(qwen4BF16, 64, streamingOn: true))
-        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64, streamingOn: true, ngramsOn: true)).contains("BF16 n-grams"))
-        XCTAssertNil(warning(qwen4BF16, 96, streamingOn: true, ngramsOn: true))
+        // ds4 cannot stream BF16 experts, so the advice is the Q4 model and
+        // the toggle clears nothing.
+        let bf16Warning = try XCTUnwrap(warning(qwen4BF16, 64, streamingOn: true))
+        XCTAssertTrue(bf16Warning.hasSuffix("Choose the Q4 model."))
+        XCTAssertFalse(bf16Warning.contains("SSD"))
+        XCTAssertFalse(qwen4BF16.supportsSSDStreaming(on: fullTarget))
+        XCTAssertTrue(qwen4Q4.supportsSSDStreaming(on: fullTarget))
         XCTAssertNil(warning(qwen4BF16, 128))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 128, ngramsOn: true)).contains("BF16 n-grams"))
         XCTAssertNil(warning(qwen4BF16, 192, ngramsOn: true))
 
-        // Split BF16 cannot use SSD streaming, so its warning must not suggest
-        // turning streaming on and must not clear when the toggle is set.
         let split96 = try XCTUnwrap(warning(qwen4SplitBF16, 96))
-        XCTAssertTrue(split96.contains("Use a single-file BF16 GGUF"))
-        XCTAssertFalse(split96.contains("Turn on SSD streaming"))
+        XCTAssertTrue(split96.hasSuffix("Choose the Q4 model."))
         XCTAssertNotNil(warning(qwen4SplitBF16, 96, streamingOn: true))
         XCTAssertNil(warning(qwen4SplitBF16, 128))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4SplitBF16, 128, ngramsOn: true)).contains("BF16 n-grams"))
@@ -185,11 +183,23 @@ final class M4QwenTuningTests: XCTestCase {
         XCTAssertTrue(
             try XCTUnwrap(warning(qwen4Q4, 48, streamingOn: true, ngramsOn: true)).contains("BF16 n-grams")
         )
-        XCTAssertNil(warning(qwen4Q4, 64, streamingOn: true, ngramsOn: true))
+        XCTAssertTrue(
+            try XCTUnwrap(warning(qwen4Q4, 64, streamingOn: true, ngramsOn: true)).contains("little room")
+        )
+        XCTAssertTrue(
+            try XCTUnwrap(warning(qwen4Q4, 48, streamingOn: true, ngramsOn: true)).contains("more than this Mac has")
+        )
+        XCTAssertNil(warning(qwen4Q4, 96, streamingOn: true, ngramsOn: true))
 
         XCTAssertNil(warning(qwen38Q2, 64))
         XCTAssertTrue(try XCTUnwrap(warning(qwen38Q2, 64, ngramsOn: true)).contains("BF16 n-grams"))
-        XCTAssertNil(warning(qwen38Q2, 128, ngramsOn: true))
+        // The 95 GiB table and the Q2 weights exceed 128 GB, streaming or not.
+        for streamingOn in [false, true] {
+            let warning128 = try XCTUnwrap(warning(qwen38Q2, 128, streamingOn: streamingOn, ngramsOn: true))
+            XCTAssertTrue(warning128.contains("about 95 GiB"))
+            XCTAssertTrue(warning128.contains("more than this Mac has"))
+        }
+        XCTAssertNil(warning(qwen38Q2, 192, ngramsOn: true))
     }
 
     func testInspectionReadsEachCapabilityFromTheExecutable() throws {
