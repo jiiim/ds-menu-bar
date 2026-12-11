@@ -76,13 +76,16 @@ instructions and model-format information. DS Menu Bar does not include
 ### ds4-server version compatibility
 
 > [!IMPORTANT]
-> At the time of the DS Menu Bar v0.0.18 release, DwarfStar does not publish
-> versioned releases. Compatibility is therefore tracked against specific
-> commits on its `main` branch, and DS Menu Bar is updated as upstream changes
-> are reviewed. The latest known compatible commit is
-> [`807d81a`](https://github.com/antirez/ds4/commit/807d81acad0eef16bf07fd2b15bc2c502b68e5e3)
-> (December 8, 2026). Newer versions of `ds4-server` may also work, but
+> DwarfStar does not publish versioned releases. Compatibility is therefore
+> tracked against specific commits on its `main` branch, and DS Menu Bar is
+> updated as upstream changes are reviewed. The latest known compatible commit is
+> [`68112aa`](https://github.com/antirez/ds4/commit/68112aaa8e8edefd8657d7f7a648c8f98666ed12)
+> (December 9, 2026). Newer versions of `ds4-server` may also work, but
 > compatibility is not guaranteed.
+>
+> Two builds between the previously reviewed `807d81a` and `68112aa` are the
+> exception: `0c0d8f8` and `a1b6169`. DS Menu Bar offers BF16 SSD streaming on
+> them, and the server then fails at launch. Use `ef68185` or later.
 
 ## Supported models
 
@@ -193,7 +196,10 @@ current pane, up to the height of the screen. Return applies and Esc reverts.
   path picker remembers its five most recently applied files. The vision,
   DSpark and legacy MTP lists are kept per model family. A file deleted from
   a mounted disk drops out; one on an unmounted volume stays, disabled.
-  Clear Menu empties a list at once and changes no setting.
+  Clear Menu empties a list at once and changes no setting. A Qwen4-35B-A3B
+  GGUF that contains its own vision encoder uses it on a `ds4-server` that
+  loads it: Settings shows the encoder as included and the launch passes no
+  `--vision` file, even if a vision path is saved.
 - **Server**: the HTTP host and port, browser client access, the default
   output token limit, and resident session batching.
 - **Performance**: context size, prefill chunk, GPU power limit, CPU helper
