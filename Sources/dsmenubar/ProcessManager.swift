@@ -207,6 +207,7 @@ final class ProcessManager {
             }
         }
         if modelProfile.supportsVision && configuration.visionEnabled &&
+            !modelProfile.usesBuiltInVision(on: launchTarget) &&
             !configuration.visionPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard FileManager.default.isReadableRegularFile(atPath: resolvedVisionPath) else {
                 return failLaunch("vision model not readable at \(resolvedVisionPath)")

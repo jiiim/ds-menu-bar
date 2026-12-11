@@ -17,7 +17,9 @@ final class M4QwenTuningTests: XCTestCase {
         legacyKernels: Bool = false,
         streamsQwen: Bool = false,
         ngramsInRAM: Bool = false,
-        qwen435B: Bool? = nil
+        qwen435B: Bool? = nil,
+        streamsQwenBF16: Bool = false,
+        builtInVision: Bool = false
     ) -> DS4LaunchTarget {
         DS4LaunchTarget(
             gpuIsM4: gpuIsM4,
@@ -25,7 +27,9 @@ final class M4QwenTuningTests: XCTestCase {
             serverHasLegacyM4QwenKernels: legacyKernels,
             serverStreamsQwenExperts: streamsQwen,
             serverSupportsQwenNGramsInRAM: ngramsInRAM,
-            serverSupportsQwen435B: qwen435B
+            serverSupportsQwen435B: qwen435B,
+            serverStreamsQwenBF16Experts: streamsQwenBF16,
+            serverLoadsBuiltInQwenVision: builtInVision
         )
     }
 
@@ -159,13 +163,24 @@ final class M4QwenTuningTests: XCTestCase {
 
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64)).contains("too much for this Mac's memory"))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 96)).contains("little room for context"))
-        // ds4 cannot stream BF16 experts, so the advice is the Q4 model and
-        // the toggle clears nothing.
+        // A server that streams quantized experts but not BF16 ones leaves the
+        // toggle with nothing to do, so the advice is the Q4 model or an update.
         let bf16Warning = try XCTUnwrap(warning(qwen4BF16, 64, streamingOn: true))
-        XCTAssertTrue(bf16Warning.hasSuffix("Choose the Q4 model."))
-        XCTAssertFalse(bf16Warning.contains("SSD"))
+        XCTAssertTrue(bf16Warning.hasSuffix("Choose the Q4 model, or update ds4-server to stream BF16 from SSD."))
         XCTAssertFalse(qwen4BF16.supportsSSDStreaming(on: fullTarget))
         XCTAssertTrue(qwen4Q4.supportsSSDStreaming(on: fullTarget))
+        // A server with no streaming at all has no update to suggest streaming.
+        let noStreaming = target(streamsQwen: false)
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 64, on: noStreaming)).hasSuffix("Choose the Q4 model."))
+        // A server that streams BF16 experts takes the toggle, as it does for Q4.
+        let bf16Target = target(streamsQwen: true, ngramsInRAM: true, streamsQwenBF16: true)
+        XCTAssertTrue(qwen4BF16.supportsSSDStreaming(on: bf16Target))
+        XCTAssertTrue(
+            try XCTUnwrap(warning(qwen4BF16, 64, on: bf16Target))
+                .hasSuffix("Turn on SSD streaming on the Performance pane, or choose the Q4 model.")
+        )
+        XCTAssertNil(warning(qwen4BF16, 64, on: bf16Target, streamingOn: true))
+        XCTAssertNil(warning(qwen4BF16, 96, on: bf16Target, streamingOn: true))
         XCTAssertNil(warning(qwen4BF16, 128))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4BF16, 128, ngramsOn: true)).contains("BF16 n-grams"))
         XCTAssertNil(warning(qwen4BF16, 192, ngramsOn: true))
@@ -173,6 +188,9 @@ final class M4QwenTuningTests: XCTestCase {
         let split96 = try XCTUnwrap(warning(qwen4SplitBF16, 96))
         XCTAssertTrue(split96.hasSuffix("Choose the Q4 model."))
         XCTAssertNotNil(warning(qwen4SplitBF16, 96, streamingOn: true))
+        // ds4 refuses streaming on a split GGUF whatever the server supports.
+        XCTAssertFalse(qwen4SplitBF16.supportsSSDStreaming(on: bf16Target))
+        XCTAssertTrue(try XCTUnwrap(warning(qwen4SplitBF16, 96, on: bf16Target)).hasSuffix("Choose the Q4 model."))
         XCTAssertNil(warning(qwen4SplitBF16, 128))
         XCTAssertTrue(try XCTUnwrap(warning(qwen4SplitBF16, 128, ngramsOn: true)).contains("BF16 n-grams"))
 
@@ -234,6 +252,15 @@ final class M4QwenTuningTests: XCTestCase {
             let partial = try write("partial\(index)", [marker])
             XCTAssertTrue(DS4LaunchTarget.inspecting(serverPath: partial).serverHasLegacyM4QwenKernels)
         }
+
+        // Both Qwen4-35B capabilities come from the one help string.
+        let builtIn = try write("builtin", [DS4LaunchTarget.qwenBuiltInVisionMarker])
+        let builtInTarget = DS4LaunchTarget.inspecting(serverPath: builtIn, gpuIsM4: true)
+        XCTAssertTrue(builtInTarget.serverStreamsQwenBF16Experts)
+        XCTAssertTrue(builtInTarget.serverLoadsBuiltInQwenVision)
+        XCTAssertFalse(builtInTarget.serverStreamsQwenExperts)
+        XCTAssertFalse(DS4LaunchTarget.inspecting(serverPath: stock).serverStreamsQwenBF16Experts)
+        XCTAssertFalse(DS4LaunchTarget.inspecting(serverPath: legacy).serverLoadsBuiltInQwenVision)
 
         let gated = try write("gated", [DS4LaunchTarget.m4QwenDefaultsMarker])
         XCTAssertTrue(DS4LaunchTarget.inspecting(serverPath: gated).serverHasM4QwenDefaults)

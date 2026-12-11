@@ -186,10 +186,12 @@ extension RecentSelections {
     /// path only in the mode that loads it, so an unused default is never
     /// remembered. `model` is the main model's profile, or nil when it is not
     /// known; without a known family there is no list to file vision or
-    /// support paths in.
+    /// support paths in. A model whose encoder is built in, on a server that
+    /// loads it, takes no vision path; `target` is that server, when known.
     static func entries(
         in config: ServerConfiguration.Config,
-        model: DS4ModelProfile?
+        model: DS4ModelProfile?,
+        target: DS4LaunchTarget? = nil
     ) -> [Entry] {
         var entries: [Entry] = []
         func add(_ field: Field, _ path: String, scope: String? = nil) {
@@ -202,7 +204,8 @@ extension RecentSelections {
         add(.model, config.modelPath)
         guard let model, model.isKnown else { return entries }
         let scope = model.recentResourceScope
-        if config.visionEnabled, model.supportsVision {
+        let usesBuiltInVision = target.map { model.usesBuiltInVision(on: $0) } ?? false
+        if config.visionEnabled, model.supportsVision, !usesBuiltInVision {
             add(.vision, config.visionPath, scope: scope)
         }
         switch config.mtpMode {

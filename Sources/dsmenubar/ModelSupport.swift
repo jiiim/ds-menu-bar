@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import Foundation
+import Metal
 
 // MARK: - Model profiles
 
@@ -66,6 +67,9 @@ struct DS4ModelProfile: Equatable {
     /// example, selecting shard 2 or 3, or missing sibling shards of a
     /// three-part Qwen BF16 GGUF).
     var splitModelError: String?
+    /// True when a single-file Qwen4-35B-A3B GGUF carries its vision encoder
+    /// after the n-gram table, as the current ds4 downloads do.
+    var hasBuiltInQwenVision: Bool
 
     init(
         family: DS4ModelFamily,
@@ -84,7 +88,8 @@ struct DS4ModelProfile: Equatable {
         routedExpertTypes: Set<UInt32>? = nil,
         isFlashVisionExperimental: Bool = false,
         isSplitQwenModel: Bool = false,
-        splitModelError: String? = nil
+        splitModelError: String? = nil,
+        hasBuiltInQwenVision: Bool = false
     ) {
         self.family = family
         self.architecture = architecture
@@ -102,6 +107,7 @@ struct DS4ModelProfile: Equatable {
         self.routedExpertTypes = routedExpertTypes
         self.isFlashVisionExperimental = isFlashVisionExperimental
         self.isSplitQwenModel = isSplitQwenModel
+        self.hasBuiltInQwenVision = hasBuiltInQwenVision
         self.splitModelError = splitModelError
     }
 
@@ -176,12 +182,19 @@ struct DS4ModelProfile: Equatable {
         family == .glm53Flash || family == .deepSeek41 || isQwen ||
             isFlashVisionExperimental
     }
-    /// Qwen streams routed experts only when they are quantized, from a
-    /// single-file GGUF, on ds4-server builds that have it. ds4 refuses
-    /// `--ssd-streaming` for BF16 experts and for split GGUFs.
+    /// Qwen streams routed experts from a single-file GGUF, on ds4-server
+    /// builds that have it. BF16 experts need a later build still. ds4
+    /// refuses `--ssd-streaming` for split GGUFs.
     func supportsSSDStreaming(on target: DS4LaunchTarget) -> Bool {
-        if isSplitQwenModel || (isQwen && hasBF16Experts) { return false }
-        return !isQwen || target.serverStreamsQwenExperts
+        if isSplitQwenModel { return false }
+        guard isQwen else { return true }
+        return target.serverStreamsQwenExperts &&
+            (!hasBF16Experts || target.serverStreamsQwenBF16Experts)
+    }
+    /// A Qwen4-35B-A3B GGUF with its own vision encoder, on a ds4-server that
+    /// loads it. No `--vision` file is chosen or passed.
+    func usesBuiltInVision(on target: DS4LaunchTarget) -> Bool {
+        family == .qwen435B && hasBuiltInQwenVision && target.serverLoadsBuiltInQwenVision
     }
     /// Qwen can preload native BF16 n-grams into host RAM only when the
     /// selected ds4-server accepts `--ngrams-in-ram` and the GGUF includes
@@ -239,7 +252,13 @@ struct DS4ModelProfile: Equatable {
                     let consequence = memoryGiB < 96
                         ? "too much for this Mac's memory once context is added"
                         : "leaving little room for context on this Mac"
-                    return "\(displayName) BF16 needs about 67 GiB for its weights alone, \(consequence). Choose the Q4 model."
+                    let summary = "\(displayName) BF16 needs about 67 GiB for its weights alone, \(consequence)."
+                    if supportsSSDStreaming(on: target) {
+                        return "\(summary) Turn on SSD streaming on the Performance pane, or choose the Q4 model."
+                    }
+                    return !isSplitQwenModel && target.serverStreamsQwenExperts
+                        ? "\(summary) Choose the Q4 model, or update ds4-server to stream BF16 from SSD."
+                        : "\(summary) Choose the Q4 model."
                 }
                 if !isBF16, let types = routedExpertTypes, !types.isEmpty, memoryGiB < 36 {
                     let summary = "\(displayName) Q4 needs about 23 GiB for its weights alone, leaving little room for context on this Mac."
@@ -281,14 +300,67 @@ struct DS4ModelProfile: Equatable {
               physicalMemoryBytes < 192 * 1_024 * 1_024 * 1_024 else { return nil }
         return 262_144
     }
+    /// The graph memory ds4 reserves for Qwen4-35B-A3B, in GiB. It grows with
+    /// the context, with the prefill chunk (at most the context) and with
+    /// their product. The coefficients are a fit to 14 reserves ds4 printed
+    /// for 8,192 to 1,048,576 tokens and chunks of 2,048 to 65,536; each
+    /// is within 0.003 GiB, and a 54-point grid over that range within 0.005.
+    static func qwenGraphReserveGiB(ctxSize: Int, prefillChunk: Int) -> Double {
+        let ctx = Double(ctxSize)
+        let chunk = Double(min(ctxSize, prefillChunk > 0 ? prefillChunk : 8_192))
+        return 2.6894770535e-05 * ctx + 0.2634144515 + chunk * (6.828379453e-04 + 1.862589853e-09 * ctx)
+    }
+    /// What ds4 holds before the BF16 expert cache when it streams experts:
+    /// resident weights (5.41), prefill staging (3.00), its runtime reserve
+    /// (2.00), the built-in vision encoder (0.84) when it loads one, and the
+    /// graph. An external vision file, which ds4 also counts, is not.
+    static func qwenBF16StreamingFixedGiB(
+        ctxSize: Int,
+        prefillChunk: Int,
+        builtInVision: Bool
+    ) -> Double {
+        5.41 + 3.00 + 2.00 + (builtInVision ? 0.84 : 0)
+            + qwenGraphReserveGiB(ctxSize: ctxSize, prefillChunk: prefillChunk)
+    }
+    /// The GPU working set Metal recommends, or 0 without a Metal device.
+    static let gpuWorkingSetBytes: UInt64 =
+        MTLCreateSystemDefaultDevice().map { UInt64($0.recommendedMaxWorkingSetSize) } ?? 0
     /// A warning when the entered context exceeds `memoryLimitedContext`.
+    /// A launch that streams experts from SSD is warned only when ds4 would
+    /// refuse it: ds4 stops when the fixed memory above leaves no room for
+    /// one expert inside its budget, the smaller of seven eighths of the
+    /// Mac's memory and Metal's recommended working set. `prefillChunk` is
+    /// the draft's chunk, 0 for ds4's default of 8,192.
     func contextMemoryWarning(
         ctxSize: Int,
-        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+        prefillChunk: Int = 0,
+        ssdStreamingEnabled: Bool = false,
+        target: DS4LaunchTarget = .unknown,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        gpuWorkingSetBytes: UInt64 = DS4ModelProfile.gpuWorkingSetBytes
     ) -> String? {
+        let canStream = supportsSSDStreaming(on: target)
+        if ssdStreamingEnabled && canStream {
+            guard family == .qwen435B, hasBF16Experts else { return nil }
+            let gib = Double(1_024 * 1_024 * 1_024)
+            let host = Double(physicalMemoryBytes) / gib * 7 / 8
+            let recommended = gpuWorkingSetBytes > 0 ? Double(gpuWorkingSetBytes) / gib : host
+            let budget = min(host, recommended)
+            let fixed = Self.qwenBF16StreamingFixedGiB(
+                ctxSize: ctxSize,
+                prefillChunk: prefillChunk,
+                builtInVision: usesBuiltInVision(on: target)
+            )
+            let expertGiB = 6.0 / 1_024
+            guard fixed + expertGiB > budget else { return nil }
+            return "\(displayName) BF16 with SSD streaming needs about \(Int(fixed.rounded())) GiB before its expert cache at this context size and prefill chunk. ds4 allows about \(Int(budget.rounded())) GiB on this Mac and will not start. Lower the context size or the prefill chunk."
+        }
         guard let limit = memoryLimitedContext(physicalMemoryBytes: physicalMemoryBytes),
               ctxSize > limit else { return nil }
-        return "\(displayName) BF16 above \(limit.groupedText) tokens can push this Mac into swap and slow generation severely. Lower the context size, or choose the Q4 model."
+        let advice = canStream
+            ? "Lower the context size, turn on SSD streaming, or choose the Q4 model."
+            : "Lower the context size, or choose the Q4 model."
+        return "\(displayName) BF16 above \(limit.groupedText) tokens can push this Mac into swap and slow generation severely. \(advice)"
     }
     private func nGramPreloadWarning(ngramGiB: UInt64, weightsGiB: UInt64, memoryGiB: UInt64) -> String {
         let consequence = ngramGiB + weightsGiB > memoryGiB
@@ -1023,6 +1095,11 @@ private final class GGUFReader {
             profile.routedExpertTypes = routedExpertTypes.isEmpty
                 ? nil
                 : routedExpertTypes
+            // ds4 looks for the encoder only in a single-file Qwen4-35B-A3B.
+            if profile.family == .qwen435B, splitCount == nil,
+               let encoderStart = snapshot.qwenNGramAlignedEnd {
+                profile.hasBuiltInQwenVision = encoderStart < snapshot.fileSize
+            }
         }
         profile.hasVisualRouterBiases = profile.family == .deepSeek41 &&
             profile.blockCount.map { snapshot.visualRouterLayers.isSuperset(of: 0..<$0) } == true
@@ -1176,6 +1253,11 @@ private final class GGUFReader {
         var qwenNGramType: UInt32?
         var visualRouterLayers: Set<Int> = []
         var routedExpertTypes: Set<UInt32> = []
+        /// File offset where the encoder of a Qwen4-35B-A3B GGUF would begin:
+        /// just past the n-gram tensor, rounded up to the file's alignment.
+        /// Nil without a BF16 n-gram tensor.
+        var qwenNGramAlignedEnd: UInt64?
+        var fileSize: UInt64 = 0
 
         func string(_ key: String) -> String? {
             strings[key] ?? integers[key].map(String.init)
@@ -1243,6 +1325,7 @@ private final class GGUFReader {
             }
         }
 
+        var ngramRelativeOffset: UInt64?
         for _ in 0..<tensorCount {
             let name = try readString()
             let dimensionCount = try readUInt32()
@@ -1251,10 +1334,11 @@ private final class GGUFReader {
             dimensions.reserveCapacity(Int(dimensionCount))
             for _ in 0..<dimensionCount { dimensions.append(try readUInt64()) }
             let tensorType = try readUInt32()
-            _ = try readUInt64()
+            let tensorOffset = try readUInt64()
             if name == "per_layer_token_embd.weight" {
                 snapshot.qwenNGramDimensions = dimensions
                 snapshot.qwenNGramType = tensorType
+                ngramRelativeOffset = tensorOffset
             }
             if name.hasPrefix("blk."), name.hasSuffix(".exp_probs_b_vl.bias") {
                 let start = name.index(name.startIndex, offsetBy: 4)
@@ -1266,7 +1350,30 @@ private final class GGUFReader {
                 snapshot.routedExpertTypes.insert(tensorType)
             }
         }
+        snapshot.fileSize = fileSize
+        if let relative = ngramRelativeOffset,
+           let dimensions = snapshot.qwenNGramDimensions,
+           snapshot.qwenNGramType == DS4ModelProfile.bf16TensorType {
+            let alignment = snapshot.positiveInteger("general.alignment").map(UInt64.init) ?? 32
+            var bytes: UInt64? = 2
+            for dimension in dimensions {
+                bytes = bytes.flatMap { $0.multipliedReportingOverflow(by: dimension) }
+                    .flatMap { $0.overflow ? nil : $0.partialValue }
+            }
+            let dataStart = Self.alignedUp(offset, to: alignment)
+            if let bytes,
+               case let (end, false) = dataStart.addingReportingOverflow(relative),
+               case let (total, false) = end.addingReportingOverflow(bytes) {
+                snapshot.qwenNGramAlignedEnd = Self.alignedUp(total, to: alignment)
+            }
+        }
         return snapshot
+    }
+
+    private static func alignedUp(_ value: UInt64, to alignment: UInt64) -> UInt64 {
+        guard alignment > 1 else { return value }
+        let (sum, overflow) = value.addingReportingOverflow(alignment - 1)
+        return overflow ? UInt64.max : sum / alignment * alignment
     }
 
     private static let routedExpertSuffixes = [
@@ -1288,7 +1395,7 @@ private final class GGUFReader {
             "qwen4exp.ple.row_count", "qwen4exp.embedding_length_per_layer_input",
             "deepseek41.max_position_embeddings", "deepseek41.num_hidden_layers",
             "deepseek41.n_routed_experts", "deepseek41.hidden_size",
-            "split.count", "split.no", "split.tensors.count"
+            "split.count", "split.no", "split.tensors.count", "general.alignment"
         ]
         if exact.contains(key) { return true }
         return [

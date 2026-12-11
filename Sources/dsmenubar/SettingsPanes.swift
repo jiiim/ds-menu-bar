@@ -135,7 +135,17 @@ extension SettingsView {
                         .foregroundStyle(.orange)
                 }
                 residentMemoryWarningLabel
-                if modelProfile.supportsVision {
+                if modelProfile.usesBuiltInVision(on: launchTarget) {
+                    LabeledContent("Vision encoder") {
+                        Text("Included in model").foregroundStyle(.secondary)
+                    }
+                    integerRow(
+                        "Maximum image tokens",
+                        value: $draft.qwenImageMaxTokens,
+                        errorKey: .qwenImageMaxTokens,
+                        note: "DS4_QWEN4_IMAGE_MAX_TOKENS controls the Qwen vision resize budget."
+                    )
+                } else if modelProfile.supportsVision {
                     Toggle("Use vision encoder", isOn: $draft.visionEnabled)
                     pathRow("Vision encoder", field: .vision, errorKey: .visionPath, help: visionHelp)
                     if modelProfile.isQwen && draft.visionEnabled {
@@ -267,7 +277,12 @@ extension SettingsView {
                     errorKey: .ctxSize,
                     note: "Larger contexts require more memory. Think Max requires at least 393,216 tokens."
                 )
-                if let warning = modelProfile.contextMemoryWarning(ctxSize: draft.ctxSize) {
+                if let warning = modelProfile.contextMemoryWarning(
+                    ctxSize: draft.ctxSize,
+                    prefillChunk: draft.prefillChunk,
+                    ssdStreamingEnabled: draft.ssdStreamingEnabled,
+                    target: launchTarget
+                ) {
                     memoryWarningLabel(warning)
                 }
                 if modelProfile.supportsManualPrefill {
@@ -992,8 +1007,10 @@ extension SettingsView {
 
     var ssdStreamingUnavailableReason: String {
         guard modelProfile.isQwen else { return "Unavailable for \(modelProfile.displayName)" }
-        if modelProfile.hasBF16Experts { return "Unavailable for BF16 experts" }
         if modelProfile.isSplitQwenModel { return "Unavailable for split GGUF" }
+        if modelProfile.hasBF16Experts && launchTarget.serverStreamsQwenExperts {
+            return "Unavailable for BF16 experts with this ds4-server"
+        }
         return "Unavailable with this ds4-server"
     }
 

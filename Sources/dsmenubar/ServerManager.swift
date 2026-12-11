@@ -709,13 +709,18 @@ final class ServerManager: ObservableObject {
     struct ModelHistoryInspection {
         let previous: ServerConfiguration.Config
         let model: DS4ModelProfile?
+        /// The outgoing configuration's ds4-server, when it was inspected.
+        var target: DS4LaunchTarget? = nil
     }
 
     /// Prepare history before committing a draft. A cache miss reads the
-    /// outgoing model off the main thread, without changing applied state.
+    /// outgoing model and server off the main thread, without changing
+    /// applied state. `launchTarget` is `newConfig`'s server, reused when the
+    /// draft keeps the same one.
     func inspectModelHistory(
         for newConfig: ServerConfiguration.Config,
-        model: DS4ModelProfile
+        model: DS4ModelProfile,
+        launchTarget: DS4LaunchTarget? = nil
     ) async -> ModelHistoryInspection {
         let previous = config.snapshot()
         let sameModel = ServerConfiguration.Config.modelKey(
@@ -726,7 +731,18 @@ final class ServerManager: ObservableObject {
             serverPath: newConfig.serverPath
         )
         let previousModel = sameModel ? model : await profileOfModel(in: previous)
-        return ModelHistoryInspection(previous: previous, model: previousModel)
+        let previousTarget: DS4LaunchTarget
+        if let launchTarget, previous.serverPath == newConfig.serverPath {
+            previousTarget = launchTarget
+        } else {
+            let path = DS4ServerCommand.expandingTilde(previous.serverPath)
+            previousTarget = await Task.detached(priority: .userInitiated) {
+                DS4LaunchTarget.inspecting(serverPath: path)
+            }.value
+        }
+        return ModelHistoryInspection(
+            previous: previous, model: previousModel, target: previousTarget
+        )
     }
 
     /// Apply a complete Settings snapshot. A live server is restarted so the
@@ -791,7 +807,9 @@ final class ServerManager: ObservableObject {
         config.recordAppliedSelections(
             previous: history.previous,
             previousModel: history.model,
-            appliedModel: modelProfile
+            previousTarget: history.target,
+            appliedModel: modelProfile,
+            appliedTarget: launchTarget
         )
         recentSelections = config.recentSelections
         // The caller inspected this model for validation; reuse it instead of

@@ -8,21 +8,26 @@ import Foundation
 /// Keeping this separate from `ProcessManager` makes the exact argument set
 /// visible to Settings and unit-testable without launching a model process.
 enum DS4ServerCommand {
+    /// `DS4_QWEN4_PREFILL_CHUNK` is only ever scrubbed: a prefill chunk of 0
+    /// means ds4's default of 8,192, which the Settings memory warning assumes,
+    /// and a non-zero chunk goes to ds4 as `--prefill-chunk`.
     static let managedQwenEnvironmentKeys = [
         "DS4_QWEN4_MTP_DEPTH",
         "DS4_QWEN4_YARN_FACTOR",
-        "DS4_QWEN4_IMAGE_MAX_TOKENS"
+        "DS4_QWEN4_IMAGE_MAX_TOKENS",
+        "DS4_QWEN4_PREFILL_CHUNK"
     ]
 
-    /// Every variable a launch can set, in the order logs and previews list
-    /// them.
+    /// Every variable a launch can set or scrub, in the order logs and
+    /// previews list them.
     static let environmentKeys = managedQwenEnvironmentKeys + DS4M4QwenTuning.environmentKeys
 
     /// The managed variables to scrub from the child environment for the given
     /// model family.
     ///
     /// ds4 reads the managed variables only on Qwen paths (model validation,
-    /// Qwen vision encoding, and the Qwen MTP cycle), so known non-Qwen
+    /// Qwen vision encoding, the Qwen MTP cycle, and the Qwen prefill chunk
+    /// resolver), so known non-Qwen
     /// families inherit them untouched. Unrecognized and support profiles scrub
     /// every managed variable the app knows: it cannot rule out that a
     /// ds4-server it does not match still reads them, and a stale export must
@@ -60,7 +65,8 @@ enum DS4ServerCommand {
         if let value = configuration.qwenYarnFactor.environmentValue {
             environment["DS4_QWEN4_YARN_FACTOR"] = value
         }
-        if configuration.visionEnabled && modelProfile.supportsVision {
+        if (configuration.visionEnabled && modelProfile.supportsVision) ||
+            modelProfile.usesBuiltInVision(on: target) {
             environment["DS4_QWEN4_IMAGE_MAX_TOKENS"] = "\(configuration.qwenImageMaxTokens)"
         }
         return environment
@@ -184,6 +190,7 @@ enum DS4ServerCommand {
         }
 
         if modelProfile.supportsVision && configuration.visionEnabled && !resolvedVisionPath.isEmpty &&
+            !modelProfile.usesBuiltInVision(on: target) &&
             (visionProfile?.isCompatible(with: modelProfile) ?? true) {
             args += ["--vision", resolvedVisionPath]
         }

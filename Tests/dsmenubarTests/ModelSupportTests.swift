@@ -1828,7 +1828,7 @@ final class ModelSupportTests: XCTestCase {
         streamingConfig.ssdStreamingEnabled = true
         XCTAssertTrue(
             streamingConfig.validationErrors(modelProfile: complete, launchTarget: streamingTarget)[.ssdStreamingEnabled]?
-                .contains("cannot stream BF16 experts") == true
+                .contains("requires a single-file GGUF") == true
         )
         let splitArgs = DS4ServerCommand.arguments(
             configuration: streamingConfig,
@@ -1853,7 +1853,7 @@ final class ModelSupportTests: XCTestCase {
         XCTAssertEqual(config.validationErrors(modelProfile: incomplete)[.modelPath], incomplete.splitModelError)
     }
 
-    func testQwen435BBF16KeepsTheSmallerContextBelow192GB() {
+    func testQwen435BBF16KeepsTheSmallerContextBelow192GB() throws {
         let gib = UInt64(1_024 * 1_024 * 1_024)
         func profile(expertType: UInt32) -> DS4ModelProfile {
             DS4ModelProfile(
@@ -1882,6 +1882,149 @@ final class ModelSupportTests: XCTestCase {
         XCTAssertNil(warning(bf16, 262_144, 128))
         XCTAssertNil(warning(bf16, 1_048_576, 192))
         XCTAssertNil(warning(q4, 1_048_576, 128))
+
+        // Streaming experts from SSD plans 105.5 GiB at 1,048,576 tokens on
+        // a 128 GB Mac, so a launch that streams gets no warning.
+        func target(streamsBF16: Bool) -> DS4LaunchTarget {
+            DS4LaunchTarget(
+                gpuIsM4: false,
+                serverHasM4QwenDefaults: false,
+                serverHasLegacyM4QwenKernels: false,
+                serverStreamsQwenExperts: true,
+                serverStreamsQwenBF16Experts: streamsBF16
+            )
+        }
+        func streamingWarning(streaming: Bool, streamsBF16: Bool) -> String? {
+            bf16.contextMemoryWarning(
+                ctxSize: 1_048_576,
+                ssdStreamingEnabled: streaming,
+                target: target(streamsBF16: streamsBF16),
+                physicalMemoryBytes: 128 * gib,
+                gpuWorkingSetBytes: UInt64(107.52 * Double(gib))
+            )
+        }
+        XCTAssertNil(streamingWarning(streaming: true, streamsBF16: true))
+        // ds4 printed these graph reserves (GiB) for BF16 with SSD streaming.
+        for (ctx, chunk, reserve) in [
+            (32_768, 2_048, 2.67), (32_768, 8_192, 7.24), (32_768, 32_768, 25.52),
+            (262_144, 4_096, 12.11), (262_144, 8_192, 16.91), (1_048_576, 2_048, 33.86),
+            (1_048_576, 8_192, 50.06), (1_048_576, 32_768, 114.84), (1_048_576, 65_536, 201.21)
+        ] {
+            XCTAssertEqual(
+                DS4ModelProfile.qwenGraphReserveGiB(ctxSize: ctx, prefillChunk: chunk),
+                reserve, accuracy: 0.02, "ctx \(ctx), chunk \(chunk)"
+            )
+        }
+        // A chunk of 0 is ds4's default of 8,192, and a chunk above the context is the context.
+        XCTAssertEqual(
+            DS4ModelProfile.qwenGraphReserveGiB(ctxSize: 262_144, prefillChunk: 0),
+            DS4ModelProfile.qwenGraphReserveGiB(ctxSize: 262_144, prefillChunk: 8_192)
+        )
+        XCTAssertEqual(
+            DS4ModelProfile.qwenGraphReserveGiB(ctxSize: 8_192, prefillChunk: 65_536),
+            DS4ModelProfile.qwenGraphReserveGiB(ctxSize: 8_192, prefillChunk: 8_192)
+        )
+        // ds4 starts only when the fixed memory fits its budget: the smaller
+        // of 7/8 of the Mac's memory and Metal's recommended working set.
+        func streamingWarning(
+            ctxSize: Int, chunk: Int = 0, memory: UInt64, workingSetGiB: Double,
+            model: DS4ModelProfile? = nil
+        ) -> String? {
+            (model ?? bf16).contextMemoryWarning(
+                ctxSize: ctxSize,
+                prefillChunk: chunk,
+                ssdStreamingEnabled: true,
+                target: target(streamsBF16: true),
+                physicalMemoryBytes: memory * gib,
+                gpuWorkingSetBytes: UInt64(workingSetGiB * Double(gib))
+            )
+        }
+        // 128 GB Mac, 107.52 GiB working set: ds4 planned 105.51 GiB at 1M.
+        XCTAssertNil(streamingWarning(ctxSize: 1_048_576, memory: 128, workingSetGiB: 107.52))
+        // ds4 refused 1M with a 32,768 chunk: it needed 125.25 GiB against 107.52.
+        let refused = try XCTUnwrap(streamingWarning(ctxSize: 1_048_576, chunk: 32_768, memory: 128, workingSetGiB: 107.52))
+        XCTAssertTrue(refused.contains("about 125 GiB"))
+        XCTAssertTrue(refused.contains("about 108 GiB"))
+        // A smaller chunk brings a smaller Mac's launch back inside the budget.
+        XCTAssertNotNil(streamingWarning(ctxSize: 1_048_576, chunk: 4_096, memory: 64, workingSetGiB: 48))
+        XCTAssertNil(streamingWarning(ctxSize: 262_144, chunk: 4_096, memory: 64, workingSetGiB: 48))
+        XCTAssertNotNil(streamingWarning(ctxSize: 32_768, chunk: 32_768, memory: 32, workingSetGiB: 21.3))
+        XCTAssertNil(streamingWarning(ctxSize: 32_768, chunk: 2_048, memory: 32, workingSetGiB: 21.3))
+        // A built-in encoder that the server loads adds 0.84 GiB: 125.25 becomes 126.09.
+        let builtInBF16 = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            contextLength: 1_048_576,
+            routedExpertTypes: [DS4ModelProfile.bf16TensorType],
+            hasBuiltInQwenVision: true
+        )
+        let builtInTarget = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverStreamsQwenBF16Experts: true,
+            serverLoadsBuiltInQwenVision: true
+        )
+        func builtInWarning(workingSetGiB: Double) -> String? {
+            builtInBF16.contextMemoryWarning(
+                ctxSize: 1_048_576,
+                prefillChunk: 32_768,
+                ssdStreamingEnabled: true,
+                target: builtInTarget,
+                physicalMemoryBytes: 128 * gib,
+                gpuWorkingSetBytes: UInt64(workingSetGiB * Double(gib))
+            )
+        }
+        XCTAssertTrue(try XCTUnwrap(builtInWarning(workingSetGiB: 107.52)).contains("about 126 GiB"))
+        // 125.25 GiB fits a 125.5 GiB budget; with the encoder it does not.
+        XCTAssertNil(streamingWarning(ctxSize: 1_048_576, chunk: 32_768, memory: 160, workingSetGiB: 125.5))
+        XCTAssertNotNil(builtInWarning(workingSetGiB: 125.5))
+        // Without a Metal device, 7/8 of memory is the budget.
+        XCTAssertNil(streamingWarning(ctxSize: 1_048_576, memory: 128, workingSetGiB: 0))
+        XCTAssertNotNil(streamingWarning(ctxSize: 1_048_576, memory: 64, workingSetGiB: 0))
+        // Only BF16 is checked.
+        XCTAssertNil(q4.contextMemoryWarning(
+            ctxSize: 1_048_576,
+            ssdStreamingEnabled: true,
+            target: target(streamsBF16: true),
+            physicalMemoryBytes: 32 * gib,
+            gpuWorkingSetBytes: 21 * gib
+        ))
+        XCTAssertTrue(try XCTUnwrap(streamingWarning(streaming: false, streamsBF16: true)).contains("turn on SSD streaming"))
+        // A server that cannot stream BF16 neither skips the warning nor offers streaming.
+        let older = try XCTUnwrap(streamingWarning(streaming: true, streamsBF16: false))
+        XCTAssertFalse(older.contains("SSD"))
+    }
+
+    func testQwen435BBuiltInVisionIsReadFromTheTrailingEncoder() throws {
+        func profile(trailing: Int, architecture: String = "qwen4exp", split: Bool = false) throws -> DS4ModelProfile {
+            var data = makeGGUF(
+                architecture: architecture,
+                uint32Metadata: [
+                    "qwen4exp.embedding_length": 2_048,
+                    "qwen4exp.ple.row_count": 10,
+                    "qwen4exp.embedding_length_per_layer_input": 4
+                ] .merging(split ? ["split.count": 3, "split.no": 0] : [:]) { $1 },
+                tensorDimensions: ["per_layer_token_embd.weight": [4, 10]],
+                tensorTypes: ["per_layer_token_embd.weight": 30]
+            )
+            data.append(Data(count: (32 - data.count % 32) % 32)) // tensor data starts aligned
+            data.append(Data(count: 4 * 10 * 2)) // the 80-byte n-gram tensor
+            data.append(Data(count: trailing))
+            let url = temporaryURL()
+            try data.write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            return try GGUFModelInspector.profile(at: url.path)
+        }
+        // 80 bytes of tensor round up to 96, so the encoder starts 16 bytes later.
+        XCTAssertEqual(try profile(trailing: 0).family, .qwen435B)
+        XCTAssertFalse(try profile(trailing: 0).hasBuiltInQwenVision)
+        XCTAssertFalse(try profile(trailing: 16).hasBuiltInQwenVision)
+        XCTAssertTrue(try profile(trailing: 17).hasBuiltInQwenVision)
+        XCTAssertTrue(try profile(trailing: 900_000).hasBuiltInQwenVision)
+        // ds4 looks for the encoder only in a single-file Qwen4-35B-A3B.
+        XCTAssertFalse(try profile(trailing: 900_000, split: true).hasBuiltInQwenVision)
     }
 
     func testQwen435BTuningDefaultsAdaptToUnifiedMemory() {

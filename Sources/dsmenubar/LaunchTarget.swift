@@ -9,7 +9,9 @@ import Foundation
 /// inferred from a reviewed ds4 commit: users update ds4-server and the app
 /// independently, and the file at a path can be rebuilt between launches.
 /// Each property records whether the file contains a string found only in
-/// builds with that capability. A 3 MB ds4-server scans in a few milliseconds.
+/// builds with that capability; BF16 streaming shares the built-in vision
+/// string because its commit added none. A 3 MB ds4-server scans in a few
+/// milliseconds.
 struct DS4LaunchTarget: Equatable, Sendable {
     var gpuIsM4: Bool
     /// ds4 compares the device name with "Apple M4" once antirez/ds4#1184
@@ -28,6 +30,12 @@ struct DS4LaunchTarget: Equatable, Sendable {
     /// `nil` when no executable has been inspected (for example `.unknown` or
     /// an unreadable file, which server validation already refuses).
     var serverSupportsQwen435B: Bool? = nil
+    /// Metal streams Qwen BF16 routed experts from SSD. Earlier servers refuse
+    /// `--ssd-streaming` for them.
+    var serverStreamsQwenBF16Experts: Bool = false
+    /// ds4-server loads the vision encoder stored after the language model in
+    /// a Qwen4-35B-A3B GGUF, so the model needs no `--vision` file.
+    var serverLoadsBuiltInQwenVision: Bool = false
 
     /// Nothing inspected: no M4 overrides, no Qwen SSD streaming, no Qwen
     /// n-gram preloading, and Qwen4-35B support unknown.
@@ -54,6 +62,12 @@ struct DS4LaunchTarget: Equatable, Sendable {
     static let qwenExpertStreamingMarker = Data("ds4: Qwen SSD".utf8)
     static let qwenNGramsInRAMMarker = Data("--ngrams-in-ram\u{0}".utf8)
     static let qwen435BMarker = Data("Qwen4-35B-A3B\u{0}".utf8)
+    /// The `--vision` help text that names the built-in encoder. The encoder
+    /// arrived with this text. BF16 streaming came two upstream commits
+    /// later and added no string of its own, so this text stands in for it:
+    /// a build from the two commits between them reads as streaming BF16
+    /// and fails at launch with ds4's own error.
+    static let qwenBuiltInVisionMarker = Data("override the one built into Qwen4-35B".utf8)
 
     /// An unreadable executable reads as having none of these; the launch
     /// fails on it either way.
@@ -71,13 +85,16 @@ struct DS4LaunchTarget: Equatable, Sendable {
                 serverSupportsQwen435B: nil
             )
         }
+        let hasBuiltInVisionText = data.range(of: qwenBuiltInVisionMarker) != nil
         return Self(
             gpuIsM4: gpuIsM4,
             serverHasM4QwenDefaults: data.range(of: m4QwenDefaultsMarker) != nil,
             serverHasLegacyM4QwenKernels: legacyM4QwenKernelMarkers.contains { data.range(of: $0) != nil },
             serverStreamsQwenExperts: data.range(of: qwenExpertStreamingMarker) != nil,
             serverSupportsQwenNGramsInRAM: data.range(of: qwenNGramsInRAMMarker) != nil,
-            serverSupportsQwen435B: data.range(of: qwen435BMarker) != nil
+            serverSupportsQwen435B: data.range(of: qwen435BMarker) != nil,
+            serverStreamsQwenBF16Experts: hasBuiltInVisionText,
+            serverLoadsBuiltInQwenVision: hasBuiltInVisionText
         )
     }
 }

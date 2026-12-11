@@ -934,6 +934,7 @@ struct SettingsView: View {
                 errors[.mtpPath] = "Choose a readable MTP support GGUF."
             }
             if checked.model.supportsVision && checkedConfig.visionEnabled,
+               !checked.model.usesBuiltInVision(on: checked.launchTarget),
                !checked.visionIsReadable {
                 errors[.visionPath] = "Choose a readable compatible vision GGUF."
             }
@@ -942,7 +943,11 @@ struct SettingsView: View {
             // header too. Keep that read in the cancellable preparation pass.
             let history: ServerManager.ModelHistoryInspection?
             if errors.isEmpty {
-                history = await server.inspectModelHistory(for: checkedConfig, model: checked.model)
+                history = await server.inspectModelHistory(
+                    for: checkedConfig,
+                    model: checked.model,
+                    launchTarget: checked.launchTarget
+                )
                 guard applyValidationID == validationID, draft == candidate else {
                     if applyValidationID == validationID {
                         applyValidationID = nil

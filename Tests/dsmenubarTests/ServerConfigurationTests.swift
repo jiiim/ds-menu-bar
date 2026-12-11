@@ -532,6 +532,35 @@ final class ServerConfigurationTests: XCTestCase {
         )
     }
 
+    func testQwen435BBuiltInVisionNeedsNoVisionPath() {
+        let builtIn = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            hasBuiltInQwenVision: true
+        )
+        func target(builtIn: Bool) -> DS4LaunchTarget {
+            DS4LaunchTarget(
+                gpuIsM4: false,
+                serverHasM4QwenDefaults: false,
+                serverHasLegacyM4QwenKernels: false,
+                serverStreamsQwenExperts: true,
+                serverLoadsBuiltInQwenVision: builtIn
+            )
+        }
+        var config = ServerConfiguration.Config()
+        config.visionEnabled = true
+        config.visionPath = ""
+
+        XCTAssertNil(config.validationErrors(modelProfile: builtIn, launchTarget: target(builtIn: true))[.visionPath])
+        // Without the capability the encoder is still required.
+        XCTAssertNotNil(config.validationErrors(modelProfile: builtIn, launchTarget: target(builtIn: false))[.visionPath])
+        // The image budget is checked whether or not the toggle is on.
+        config.visionEnabled = false
+        config.qwenImageMaxTokens = 32
+        XCTAssertNotNil(config.validationErrors(modelProfile: builtIn, launchTarget: target(builtIn: true))[.qwenImageMaxTokens])
+        XCTAssertNil(config.validationErrors(modelProfile: builtIn, launchTarget: target(builtIn: false))[.qwenImageMaxTokens])
+    }
+
     func testQwen435BConstraintsAndValidation() {
         let qwen435B = DS4ModelProfile(
             family: .qwen435B,

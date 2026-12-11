@@ -541,6 +541,31 @@ final class RecentSelectionsTests: XCTestCase {
             RecentSelections.entries(in: config, model: qwen)
                 .contains { $0.list.field == .vision }
         )
+
+        // A built-in encoder on a server that loads it takes no vision path.
+        config.visionEnabled = true
+        let builtIn = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            hasBuiltInQwenVision: true
+        )
+        func target(loadsBuiltIn: Bool) -> DS4LaunchTarget {
+            DS4LaunchTarget(
+                gpuIsM4: false,
+                serverHasM4QwenDefaults: false,
+                serverHasLegacyM4QwenKernels: false,
+                serverStreamsQwenExperts: true,
+                serverLoadsBuiltInQwenVision: loadsBuiltIn
+            )
+        }
+        XCTAssertFalse(
+            RecentSelections.entries(in: config, model: builtIn, target: target(loadsBuiltIn: true))
+                .contains { $0.list.field == .vision }
+        )
+        XCTAssertTrue(
+            RecentSelections.entries(in: config, model: builtIn, target: target(loadsBuiltIn: false))
+                .contains { $0.list.field == .vision }
+        )
     }
 
     func testApplyDropsFilesGoneFromAMountedDisk() throws {

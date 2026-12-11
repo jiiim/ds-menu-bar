@@ -1479,6 +1479,27 @@ final class ServerCommandTests: XCTestCase {
         XCTAssertNil(scrubbed["DS4_QWEN4_MTP_DEPTH"])
         XCTAssertNil(scrubbed["DS4_QWEN4_YARN_FACTOR"])
 
+        // An inherited prefill chunk is scrubbed on Qwen paths, so a chunk of 0
+        // is ds4's 8,192, and passes through on a family ds4 does not read it for.
+        let chunk = ["DS4_QWEN4_PREFILL_CHUNK": "65536"]
+        for model in [DS4ModelProfile.from(architecture: "qwen4exp"), qwen435B] {
+            let environment = DS4ServerCommand.launchEnvironment(
+                configuration: ServerConfiguration.Config(),
+                modelProfile: model,
+                target: m4Target,
+                inheriting: chunk
+            )
+            XCTAssertNil(environment["DS4_QWEN4_PREFILL_CHUNK"])
+        }
+        XCTAssertEqual(
+            DS4ServerCommand.launchEnvironment(
+                configuration: ServerConfiguration.Config(),
+                modelProfile: .from(architecture: "deepseek4"),
+                inheriting: chunk
+            )["DS4_QWEN4_PREFILL_CHUNK"],
+            "65536"
+        )
+
         let args = DS4ServerCommand.arguments(
             configuration: config,
             resolvedModelPath: "/tmp/Qwen4-35B-A3B.gguf",
@@ -1515,6 +1536,62 @@ final class ServerCommandTests: XCTestCase {
             target: m4Target
         )
         XCTAssertFalse(nonQwenArgs.contains("--ngrams-in-ram"))
+    }
+
+    func testQwen435BBuiltInVisionNeedsNoVisionFile() {
+        let model = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            routedExpertTypes: [DS4ModelProfile.bf16TensorType],
+            hasBuiltInQwenVision: true
+        )
+        let withoutEncoder = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            routedExpertTypes: [DS4ModelProfile.bf16TensorType]
+        )
+        func target(builtIn: Bool) -> DS4LaunchTarget {
+            DS4LaunchTarget(
+                gpuIsM4: false,
+                serverHasM4QwenDefaults: false,
+                serverHasLegacyM4QwenKernels: false,
+                serverStreamsQwenExperts: true,
+                serverLoadsBuiltInQwenVision: builtIn
+            )
+        }
+        var config = ServerConfiguration.Config()
+        config.visionEnabled = true
+        config.visionPath = "/tmp/mmproj.gguf"
+        config.qwenImageMaxTokens = 2_048
+        func arguments(_ profile: DS4ModelProfile, builtIn: Bool) -> [String] {
+            DS4ServerCommand.arguments(
+                configuration: config,
+                resolvedModelPath: "/tmp/qwen.gguf",
+                resolvedMTPPath: "",
+                resolvedVisionPath: "/tmp/mmproj.gguf",
+                modelProfile: profile,
+                target: target(builtIn: builtIn)
+            )
+        }
+        func environment(_ profile: DS4ModelProfile, builtIn: Bool) -> [String: String] {
+            DS4ServerCommand.environmentOverrides(
+                configuration: config,
+                modelProfile: profile,
+                target: target(builtIn: builtIn)
+            )
+        }
+
+        // The encoder inside the model replaces a remembered mmproj file.
+        XCTAssertFalse(arguments(model, builtIn: true).contains("--vision"))
+        XCTAssertEqual(environment(model, builtIn: true)["DS4_QWEN4_IMAGE_MAX_TOKENS"], "2048")
+        // An older server, or a model file without the encoder, still takes one.
+        XCTAssertTrue(arguments(model, builtIn: false).contains("--vision"))
+        XCTAssertTrue(arguments(withoutEncoder, builtIn: true).contains("--vision"))
+        // The image budget applies without the toggle once the encoder is built in.
+        config.visionEnabled = false
+        XCTAssertEqual(environment(model, builtIn: true)["DS4_QWEN4_IMAGE_MAX_TOKENS"], "2048")
+        XCTAssertNil(environment(model, builtIn: false)["DS4_QWEN4_IMAGE_MAX_TOKENS"])
+        XCTAssertFalse(arguments(model, builtIn: true).contains("--vision"))
     }
 
     func testConfiguredHostReachesTheServerWithOnlyBracketsStripped() {

@@ -123,6 +123,62 @@ final class ActiveModelRefreshTests: XCTestCase {
         XCTAssertEqual(harness.counter.value, 1)
     }
 
+    func testApplyFilesNoVisionPathForABuiltInEncoder() async throws {
+        let harness = try Harness(architecture: "qwen4exp")
+        defer { harness.tearDown() }
+        let profile = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            hasBuiltInQwenVision: true
+        )
+        let target = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverLoadsBuiltInQwenVision: true
+        )
+        let vision = try harness.makeModel(named: "vision.gguf")
+        var draft = harness.manager.configurationSnapshot()
+        draft.visionEnabled = true
+        draft.visionPath = vision.path
+
+        // The draft keeps the server, so the inspected target is reused.
+        let history = await harness.manager.inspectModelHistory(
+            for: draft, model: profile, launchTarget: target
+        )
+        XCTAssertEqual(history.target, target)
+
+        let result = harness.manager.applyConfiguration(
+            draft,
+            inspected: ServerManager.InspectedProfiles(
+                model: profile,
+                support: .unavailable,
+                vision: .unavailable,
+                launchTarget: target
+            ),
+            history: history
+        )
+        guard case .applied = result.kind else {
+            return XCTFail("expected the configuration to apply: \(result.kind)")
+        }
+        XCTAssertEqual(
+            harness.manager.recentSelections.recentPaths(
+                for: .vision,
+                scope: profile.recentResourceScope
+            ),
+            []
+        )
+
+        // A draft with another server reads the outgoing one itself.
+        var moved = draft
+        moved.serverPath = harness.directory.appendingPathComponent("other-server").path
+        let movedHistory = await harness.manager.inspectModelHistory(
+            for: moved, model: profile, launchTarget: target
+        )
+        XCTAssertEqual(movedHistory.target?.serverLoadsBuiltInQwenVision, false)
+    }
+
     func testMissingFileIsReportedWithoutInspectionAndRefreshesWhenItAppears() async throws {
         let harness = try Harness(architecture: "qwen4exp", writeModel: false)
         defer { harness.tearDown() }

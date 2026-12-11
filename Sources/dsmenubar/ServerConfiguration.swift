@@ -305,13 +305,19 @@ final class ServerConfiguration {
     func recordAppliedSelections(
         previous: Config,
         previousModel: DS4ModelProfile?,
-        appliedModel: DS4ModelProfile
+        previousTarget: DS4LaunchTarget? = nil,
+        appliedModel: DS4ModelProfile,
+        appliedTarget: DS4LaunchTarget? = nil
     ) {
         let applied = values
         updateRecentSelections { recents in
             recents.recordApply(
-                from: RecentSelections.entries(in: previous, model: previousModel),
-                to: RecentSelections.entries(in: applied, model: appliedModel),
+                from: RecentSelections.entries(
+                    in: previous, model: previousModel, target: previousTarget
+                ),
+                to: RecentSelections.entries(
+                    in: applied, model: appliedModel, target: appliedTarget
+                ),
                 fileKey: { Config.recentFileKey(field: $0.field, serverPath: applied.serverPath) }
             )
             recents.prune { list, path in
@@ -934,10 +940,10 @@ extension ServerConfiguration.Config {
 
         if ssdStreamingEnabled {
             if modelProfile.isKnown && !modelProfile.supportsSSDStreaming(on: launchTarget) {
-                if modelProfile.isQwen && modelProfile.hasBF16Experts {
-                    errors[.ssdStreamingEnabled] = "ds4-server cannot stream BF16 experts from SSD; turn off SSD streaming or use a quantized \(modelProfile.displayName) GGUF"
-                } else if modelProfile.isSplitQwenModel {
+                if modelProfile.isSplitQwenModel {
                     errors[.ssdStreamingEnabled] = "Routed-expert SSD streaming requires a single-file GGUF; turn off SSD streaming or use a single-file \(modelProfile.displayName) GGUF"
+                } else if modelProfile.isQwen && modelProfile.hasBF16Experts && launchTarget.serverStreamsQwenExperts {
+                    errors[.ssdStreamingEnabled] = "This ds4-server cannot stream BF16 experts from SSD; update ds4-server, turn off SSD streaming, or use a quantized \(modelProfile.displayName) GGUF"
                 } else if modelProfile.isQwen {
                     errors[.ssdStreamingEnabled] = "This ds4-server cannot stream \(modelProfile.displayName) from SSD; update ds4-server or turn off SSD streaming"
                 } else {
@@ -1070,7 +1076,9 @@ extension ServerConfiguration.Config {
 
             // A saved vision path is retained when another model is
             // selected, but it must not make that model invalid.
-            if modelProfile.supportsVision && visionEnabled {
+            if modelProfile.usesBuiltInVision(on: launchTarget) {
+                bounded(qwenImageMaxTokens, field: .qwenImageMaxTokens, label: "Qwen image-token limit")
+            } else if modelProfile.supportsVision && visionEnabled {
                 let expected = "Choose a compatible \(modelProfile.displayName) vision GGUF"
                 nonEmpty(visionPath, field: .visionPath, message: expected)
                 if !visionPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
