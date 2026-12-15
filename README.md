@@ -65,7 +65,7 @@ model files.
 - macOS 26 or later
 - An Apple silicon Mac
 - A compatible `ds4-server` executable that you build or manage separately
-  ([see the version compatibility note](#ds4-server-version-compatibility))
+  ([see `ds4-server` compatibility](#ds4-server-compatibility))
 - A compatible DwarfStar-specific main GGUF that you download, create, or
   manage separately
 
@@ -73,19 +73,17 @@ Follow the [DwarfStar project](https://github.com/antirez/ds4) for server build
 instructions and model-format information. DS Menu Bar does not include
 `ds4-server` or model files.
 
-### ds4-server version compatibility
+### ds4-server compatibility
 
 > [!IMPORTANT]
-> DwarfStar does not publish versioned releases. Compatibility is therefore
-> tracked against specific commits on its `main` branch, and DS Menu Bar is
-> updated as upstream changes are reviewed. The latest known compatible commit is
-> [`68112aa`](https://github.com/antirez/ds4/commit/68112aaa8e8edefd8657d7f7a648c8f98666ed12)
-> (December 9, 2026). Newer versions of `ds4-server` may also work, but
-> compatibility is not guaranteed.
+> DwarfStar does not publish versioned releases, and DS Menu Bar does not pin
+> `ds4-server` to a specific commit. Instead, DS Menu Bar inspects the selected
+> `ds4-server` executable and GGUF files to determine which models and options
+> are available.
 >
-> Two builds between the previously reviewed `807d81a` and `68112aa` are the
-> exception: `0c0d8f8` and `a1b6169`. DS Menu Bar offers BF16 SSD streaming on
-> them, and the server then fails at launch. Use `ef68185` or later.
+> Upstream changes to `ds4-server` CLI flags, GGUF formats, or log output can
+> still break compatibility or add features DS Menu Bar does not yet expose.
+> DS Menu Bar is updated when those changes land on DwarfStar's `main` branch.
 
 ## Supported models
 
@@ -134,9 +132,9 @@ you quit and reopen it, which is when the new version starts. Your settings,
 including the selected executable and model paths, are stored outside the app
 bundle and survive the upgrade.
 
-Review the [ds4-server version compatibility](#ds4-server-version-compatibility)
-note after upgrading, in case the new release tracks a different upstream
-commit than the `ds4-server` build you have.
+New releases may add support for newer `ds4-server` features or models;
+rebuild `ds4-server` if you want to use them (see
+[`ds4-server` compatibility](#ds4-server-compatibility)).
 
 ### DMG
 
