@@ -1082,9 +1082,15 @@ extension ServerConfiguration.Config {
                 let expected = "Choose a compatible \(modelProfile.displayName) vision GGUF"
                 nonEmpty(visionPath, field: .visionPath, message: expected)
                 if !visionPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let compatible = visionProfile.map { $0.isCompatible(with: modelProfile) }
+                    let compatible = visionProfile.map { $0.isCompatible(with: modelProfile, on: launchTarget) }
                         ?? visionPathIsValid
-                    if compatible == false { errors[.visionPath] = expected }
+                    if compatible == false {
+                        errors[.visionPath] = visionCompatibilityError(
+                            modelProfile: modelProfile,
+                            visionProfile: visionProfile,
+                            launchTarget: launchTarget
+                        ) ?? expected
+                    }
                 }
                 if modelProfile.family == .deepSeek41 && !modelProfile.hasVisualRouterBiases {
                     errors[.visionPath] = "This DeepSeek V4.1 GGUF lacks the visual router biases required for vision"
@@ -1114,6 +1120,33 @@ extension ServerConfiguration.Config {
         }
 
         return errors
+    }
+
+    private func visionCompatibilityError(
+        modelProfile: DS4ModelProfile,
+        visionProfile: DS4VisionProfile?,
+        launchTarget: DS4LaunchTarget
+    ) -> String? {
+        guard modelProfile.family == .deepSeek41,
+              let visionProfile,
+              visionProfile.kind == .deepSeek41,
+              visionProfile.projectionDimension == DS4Checkpoint.deepSeek41VisionProjection,
+              let visionRevision = visionProfile.sourceRevision, !visionRevision.isEmpty
+        else { return nil }
+
+        if launchTarget.serverPinsDeepSeek41VisionRevision {
+            if visionRevision.utf8.elementsEqual(DS4Checkpoint.deepSeek41OriginalVisionRevision.utf8) {
+                return nil
+            }
+            return "This ds4-server build only accepts the original DeepSeek V4.1 Flash vision GGUF. Choose that encoder or update ds4-server."
+        }
+        guard let modelRevision = modelProfile.sourceRevision, !modelRevision.isEmpty else {
+            return "This DeepSeek V4.1 Flash GGUF lacks the source revision metadata required to pair a vision encoder."
+        }
+        if !visionRevision.utf8.elementsEqual(modelRevision.utf8) {
+            return "This DeepSeek V4.1 Flash vision GGUF is for a different checkpoint than the selected model. Choose the matching vision encoder."
+        }
+        return nil
     }
 
     var isValid: Bool { validationErrors().isEmpty }

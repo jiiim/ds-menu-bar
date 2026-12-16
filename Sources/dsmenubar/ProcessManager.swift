@@ -212,7 +212,7 @@ final class ProcessManager {
             guard FileManager.default.isReadableRegularFile(atPath: resolvedVisionPath) else {
                 return failLaunch("vision model not readable at \(resolvedVisionPath)")
             }
-            guard visionProfile.isCompatible(with: modelProfile) else {
+            guard visionProfile.isCompatible(with: modelProfile, on: launchTarget) else {
                 return failLaunch("vision GGUF is incompatible with \(modelProfile.displayName) at \(resolvedVisionPath)")
             }
         }

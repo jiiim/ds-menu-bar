@@ -275,19 +275,125 @@ final class ModelSupportTests: XCTestCase {
         let profile = GGUFModelInspector.visionProfile(for: visionURL.path, relativeTo: nil)
         XCTAssertEqual(profile.kind, .deepSeek41)
         XCTAssertEqual(profile.projectionDimension, 5_120)
-        XCTAssertTrue(profile.isCompatible(with: DS4ModelProfile(family: .deepSeek41, architecture: "deepseek4")))
+        XCTAssertEqual(profile.sourceRevision, "df42c109f1defefcbfcedbe7d905718a12266e40")
+        XCTAssertFalse(profile.isCompatible(with: DS4ModelProfile.from(architecture: "deepseek41")))
+    }
+
+    func testDeepSeek41VisionPairingFollowsServerRevisionCheck() throws {
+        let originalRevision = "df42c109f1defefcbfcedbe7d905718a12266e40"
+        let revision1017 = "1bae0e1088993b9b82de08f59de5be5a34e42170"
+        let revision1214 = "8108c1f477ea07125394e8be834696f6f9b13cfe"
+
+        func makeV41Model(revision: String?) throws -> DS4ModelProfile {
+            let url = temporaryURL()
+            defer { try? FileManager.default.removeItem(at: url) }
+            let metadata = revision.map { ["general.source.revision": $0] } ?? [:]
+            try makeGGUF(
+                architecture: "deepseek41",
+                stringMetadata: metadata
+            ).write(to: url)
+            return try GGUFModelInspector.profile(at: url.path)
+        }
+
+        func makeV41Vision(revision: String?) throws -> DS4VisionProfile {
+            let url = temporaryURL()
+            defer { try? FileManager.default.removeItem(at: url) }
+            var metadata = ["deepseek4-vision.checkpoint_variant": "v4.1-flash"]
+            if let revision { metadata["general.source.revision"] = revision }
+            try makeGGUF(
+                architecture: "deepseek4-vision",
+                stringMetadata: metadata,
+                uint32Metadata: ["deepseek4-vision.projection_length": 5_120]
+            ).write(to: url)
+            return GGUFModelInspector.visionProfile(for: url.path, relativeTo: nil)
+        }
+
+        let originalModel = try makeV41Model(revision: originalRevision)
+        let model1017 = try makeV41Model(revision: revision1017)
+        let model1214 = try makeV41Model(revision: revision1214)
+        let unrevisionedModel = try makeV41Model(revision: nil)
+        XCTAssertEqual(originalModel.sourceRevision, originalRevision)
+        XCTAssertEqual(model1214.sourceRevision, revision1214)
+        XCTAssertNil(unrevisionedModel.sourceRevision)
+
+        let originalVision = try makeV41Vision(revision: originalRevision)
+        let vision1017 = try makeV41Vision(revision: revision1017)
+        let vision1214 = try makeV41Vision(revision: revision1214)
+        let unrevisionedVision = try makeV41Vision(revision: nil)
+        XCTAssertEqual(vision1017.kind, .deepSeek41)
+        XCTAssertEqual(vision1214.kind, .deepSeek41)
+        XCTAssertEqual(unrevisionedVision.kind, .incompatible)
+        for variant in ["V4.1-FLASH", "v4.1-flash "] {
+            let url = temporaryURL()
+            defer { try? FileManager.default.removeItem(at: url) }
+            try makeGGUF(
+                architecture: "deepseek4-vision",
+                stringMetadata: [
+                    "deepseek4-vision.checkpoint_variant": variant,
+                    "general.source.revision": originalRevision
+                ],
+                uint32Metadata: ["deepseek4-vision.projection_length": 5_120]
+            ).write(to: url)
+            XCTAssertEqual(
+                GGUFModelInspector.visionProfile(for: url.path, relativeTo: nil).kind,
+                .incompatible,
+                variant
+            )
+        }
+
+        let currentServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true,
+            serverSupportsQwen435B: true,
+            serverPinsDeepSeek41VisionRevision: false
+        )
+        let olderServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true,
+            serverSupportsQwen435B: true,
+            serverPinsDeepSeek41VisionRevision: true
+        )
+
+        // Current ds4-server pairs vision and language GGUFs by revision.
+        XCTAssertTrue(originalVision.isCompatible(with: originalModel, on: currentServer))
+        XCTAssertTrue(vision1017.isCompatible(with: model1017, on: currentServer))
+        XCTAssertTrue(vision1214.isCompatible(with: model1214, on: currentServer))
+        XCTAssertFalse(originalVision.isCompatible(with: model1214, on: currentServer))
+        XCTAssertFalse(vision1017.isCompatible(with: model1214, on: currentServer))
+        XCTAssertFalse(vision1214.isCompatible(with: originalModel, on: currentServer))
+        XCTAssertFalse(originalVision.isCompatible(with: unrevisionedModel, on: currentServer))
+
+        // Older servers check only the encoder and accept the original one
+        // with any V4.1 language GGUF.
+        XCTAssertTrue(originalVision.isCompatible(with: originalModel, on: olderServer))
+        XCTAssertTrue(originalVision.isCompatible(with: model1017, on: olderServer))
+        XCTAssertTrue(originalVision.isCompatible(with: model1214, on: olderServer))
+        XCTAssertTrue(originalVision.isCompatible(with: unrevisionedModel, on: olderServer))
+        XCTAssertFalse(vision1017.isCompatible(with: model1017, on: olderServer))
+        XCTAssertFalse(vision1214.isCompatible(with: model1214, on: olderServer))
     }
 
     func testDeepSeekVisionEncodersRequireTheirProjectionLength() throws {
+        let originalModel = DS4ModelProfile(
+            family: .deepSeek41,
+            architecture: "deepseek41",
+            sourceRevision: DS4Checkpoint.deepSeek41OriginalVisionRevision
+        )
         let cases: [(String, String, DS4ModelProfile, [String: UInt32])] = [
             (
                 "v4.1-flash", "df42c109f1defefcbfcedbe7d905718a12266e40",
-                DS4ModelProfile(family: .deepSeek41, architecture: "deepseek4"),
+                originalModel,
                 ["deepseek4-vision.projection_length": 4_096]
             ),
             (
                 "v4.1-flash", "df42c109f1defefcbfcedbe7d905718a12266e40",
-                DS4ModelProfile(family: .deepSeek41, architecture: "deepseek4"),
+                originalModel,
                 [:]
             ),
             (
@@ -355,6 +461,10 @@ final class ModelSupportTests: XCTestCase {
 
     func testDeepSeekFlashVisionExperimentalRequiresPinnedMainMetadata() throws {
         let cases: [(String, String, Bool)] = [
+            ("vision-exp", Self.visionExpRevision + " ", true),
+            ("vision-exp", Self.visionExpRevision.uppercased(), true),
+            ("vision-exp ", Self.visionExpRevision, true),
+            ("VISION-EXP", Self.visionExpRevision, true),
             (
                 "flash-0731",
                 "e46e16bf6035c6f317eb2ac7458eb0362926d402",
@@ -388,6 +498,28 @@ final class ModelSupportTests: XCTestCase {
                 try GGUFModelInspector.profile(at: url.path).isFlashVisionExperimental,
                 "\(variant), \(revision), \(sidecarRequired)"
             )
+        }
+    }
+
+    func testVisionExpEncoderRequiresExactRevisionAndVariant() throws {
+        let cases = [
+            ("vision-exp", Self.visionExpRevision + " "),
+            ("vision-exp", Self.visionExpRevision.uppercased()),
+            ("vision-exp ", Self.visionExpRevision),
+            ("VISION-EXP", Self.visionExpRevision)
+        ]
+        for (variant, revision) in cases {
+            let url = temporaryURL()
+            defer { try? FileManager.default.removeItem(at: url) }
+            try makeGGUF(
+                architecture: "deepseek4-vision",
+                stringMetadata: [
+                    "deepseek4-vision.checkpoint_variant": variant,
+                    "general.source.revision": revision
+                ],
+                uint32Metadata: ["deepseek4-vision.projection_length": 4_096]
+            ).write(to: url)
+            XCTAssertEqual(GGUFModelInspector.visionProfile(for: url.path, relativeTo: nil).kind, .incompatible)
         }
     }
 

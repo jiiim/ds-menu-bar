@@ -25,7 +25,9 @@ enum DS4ModelFamily: String, Codable, Equatable {
 /// Checkpoint identities ds4 pins in GGUF metadata. Main models, encoders and
 /// support files must agree on them.
 enum DS4Checkpoint {
-    static let deepSeek41VisionRevision = "df42c109f1defefcbfcedbe7d905718a12266e40"
+    /// Source revision of the original DeepSeek V4.1 Flash release. Older
+    /// ds4-server builds pin every V4.1 vision sidecar to it.
+    static let deepSeek41OriginalVisionRevision = "df42c109f1defefcbfcedbe7d905718a12266e40"
     static let flashVisionExperimentalRevision = "e46e16bf6035c6f317eb2ac7458eb0362926d402"
     static let flashVisionExperimentalVariant = "vision-exp"
     /// `deepseek4-vision.projection_length` ds4 requires of each encoder: the
@@ -70,6 +72,10 @@ struct DS4ModelProfile: Equatable {
     /// True when a single-file Qwen4-35B-A3B GGUF carries its vision encoder
     /// after the n-gram table, as the current ds4 downloads do.
     var hasBuiltInQwenVision: Bool
+    /// `general.source.revision` of an inspected DeepSeek V4.1 Flash GGUF,
+    /// nil when the key is missing. Servers that pair V4.1 vision sidecars by
+    /// checkpoint require the encoder to carry the same revision.
+    var sourceRevision: String?
 
     init(
         family: DS4ModelFamily,
@@ -89,7 +95,8 @@ struct DS4ModelProfile: Equatable {
         isFlashVisionExperimental: Bool = false,
         isSplitQwenModel: Bool = false,
         splitModelError: String? = nil,
-        hasBuiltInQwenVision: Bool = false
+        hasBuiltInQwenVision: Bool = false,
+        sourceRevision: String? = nil
     ) {
         self.family = family
         self.architecture = architecture
@@ -109,6 +116,7 @@ struct DS4ModelProfile: Equatable {
         self.isSplitQwenModel = isSplitQwenModel
         self.hasBuiltInQwenVision = hasBuiltInQwenVision
         self.splitModelError = splitModelError
+        self.sourceRevision = sourceRevision
     }
 
     var displayName: String {
@@ -880,15 +888,43 @@ struct DS4VisionProfile: Equatable {
     let kind: DS4VisionKind
     let architecture: String?
     let projectionDimension: Int?
+    let sourceRevision: String?
+
+    init(
+        kind: DS4VisionKind,
+        architecture: String?,
+        projectionDimension: Int?,
+        sourceRevision: String? = nil
+    ) {
+        self.kind = kind
+        self.architecture = architecture
+        self.projectionDimension = projectionDimension
+        self.sourceRevision = sourceRevision
+    }
 
     static let unavailable = Self(kind: .unavailable, architecture: nil, projectionDimension: nil)
 
-    func isCompatible(with model: DS4ModelProfile) -> Bool {
+    func isCompatible(
+        with model: DS4ModelProfile,
+        on target: DS4LaunchTarget = .unknown
+    ) -> Bool {
         switch (kind, model.family) {
         case (.glm53Flash, .glm53Flash):
             return true
         case (.deepSeek41, .deepSeek41):
-            return projectionDimension == DS4Checkpoint.deepSeek41VisionProjection
+            guard projectionDimension == DS4Checkpoint.deepSeek41VisionProjection,
+                  let visionRevision = sourceRevision, !visionRevision.isEmpty
+            else { return false }
+            // Older servers check only the encoder, which must be the original
+            // release's, and load it with any V4.1 language GGUF.
+            if target.serverPinsDeepSeek41VisionRevision {
+                return visionRevision.utf8.elementsEqual(
+                    DS4Checkpoint.deepSeek41OriginalVisionRevision.utf8
+                )
+            }
+            // Current servers require the language GGUF's revision, byte for byte.
+            guard let modelRevision = model.sourceRevision else { return false }
+            return visionRevision.utf8.elementsEqual(modelRevision.utf8)
         case (.deepSeekVision, _) where model.isFlashVisionExperimental:
             return projectionDimension == DS4Checkpoint.flashVisionExperimentalProjection
         case (.qwen38, _) where model.isQwen:
@@ -1103,11 +1139,12 @@ private final class GGUFReader {
         }
         profile.hasVisualRouterBiases = profile.family == .deepSeek41 &&
             profile.blockCount.map { snapshot.visualRouterLayers.isSuperset(of: 0..<$0) } == true
+        if profile.family == .deepSeek41 {
+            profile.sourceRevision = snapshot.strings["general.source.revision"]
+        }
         if profile.family == .deepSeek {
-            let variant = snapshot.string("deepseek4.checkpoint_variant")?
-                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let revision = snapshot.string("general.source.revision")?
-                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let variant = snapshot.strings["deepseek4.checkpoint_variant"]
+            let revision = snapshot.strings["general.source.revision"]
             profile.isFlashVisionExperimental =
                 variant == DS4Checkpoint.flashVisionExperimentalVariant &&
                 revision == DS4Checkpoint.flashVisionExperimentalRevision &&
@@ -1211,20 +1248,26 @@ private final class GGUFReader {
         case "glm5-next-vision":
             return DS4VisionProfile(kind: .glm53Flash, architecture: architecture, projectionDimension: nil)
         case "deepseek4-vision":
-            let variant = snapshot.string("deepseek4-vision.checkpoint_variant")?.lowercased()
-            let revision = snapshot.string("general.source.revision")?.lowercased()
-            switch (variant, revision) {
-            case ("v4.1-flash", DS4Checkpoint.deepSeek41VisionRevision):
+            let variant = snapshot.strings["deepseek4-vision.checkpoint_variant"]
+            let rawRevision = snapshot.strings["general.source.revision"]
+            switch variant {
+            case "v4.1-flash":
+                guard let rawRevision, !rawRevision.isEmpty else {
+                    return DS4VisionProfile(kind: .incompatible, architecture: architecture, projectionDimension: nil)
+                }
                 return DS4VisionProfile(
                     kind: .deepSeek41,
                     architecture: architecture,
-                    projectionDimension: snapshot.integer("deepseek4-vision.projection_length")
+                    projectionDimension: snapshot.integer("deepseek4-vision.projection_length"),
+                    sourceRevision: rawRevision
                 )
-            case (DS4Checkpoint.flashVisionExperimentalVariant, DS4Checkpoint.flashVisionExperimentalRevision):
+            case DS4Checkpoint.flashVisionExperimentalVariant
+                where rawRevision == DS4Checkpoint.flashVisionExperimentalRevision:
                 return DS4VisionProfile(
                     kind: .deepSeekVision,
                     architecture: architecture,
-                    projectionDimension: snapshot.integer("deepseek4-vision.projection_length")
+                    projectionDimension: snapshot.integer("deepseek4-vision.projection_length"),
+                    sourceRevision: rawRevision
                 )
             default:
                 return DS4VisionProfile(kind: .incompatible, architecture: architecture, projectionDimension: nil)

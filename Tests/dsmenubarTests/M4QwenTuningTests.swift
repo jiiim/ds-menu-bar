@@ -265,6 +265,10 @@ final class M4QwenTuningTests: XCTestCase {
         let gated = try write("gated", [DS4LaunchTarget.m4QwenDefaultsMarker])
         XCTAssertTrue(DS4LaunchTarget.inspecting(serverPath: gated).serverHasM4QwenDefaults)
 
+        let pinnedV41 = try write("pinned-v41", [DS4LaunchTarget.deepSeek41PinnedVisionRevisionMarker])
+        XCTAssertTrue(DS4LaunchTarget.inspecting(serverPath: pinnedV41).serverPinsDeepSeek41VisionRevision)
+        XCTAssertFalse(DS4LaunchTarget.inspecting(serverPath: stock).serverPinsDeepSeek41VisionRevision)
+
         let missing = directory.appendingPathComponent("missing").path
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: missing, gpuIsM4: false),

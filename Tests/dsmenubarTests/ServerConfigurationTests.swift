@@ -703,4 +703,108 @@ final class ServerConfigurationTests: XCTestCase {
 
         XCTAssertEqual(current.restoringTuningDefaults(), expected)
     }
+
+    func testDeepSeek41VisionValidationExplainsServerPinAndCheckpointMismatch() {
+        let originalRevision = DS4Checkpoint.deepSeek41OriginalVisionRevision
+        let revision1214 = "8108c1f477ea07125394e8be834696f6f9b13cfe"
+        let model1214 = DS4ModelProfile(
+            family: .deepSeek41,
+            architecture: "deepseek41",
+            hasVisualRouterBiases: true,
+            sourceRevision: revision1214
+        )
+        var originalModel = model1214
+        originalModel.sourceRevision = originalRevision
+        var unrevisionedModel = model1214
+        unrevisionedModel.sourceRevision = nil
+        let originalVision = DS4VisionProfile(
+            kind: .deepSeek41,
+            architecture: "deepseek4-vision",
+            projectionDimension: 5_120,
+            sourceRevision: originalRevision
+        )
+        let vision1214 = DS4VisionProfile(
+            kind: .deepSeek41,
+            architecture: "deepseek4-vision",
+            projectionDimension: 5_120,
+            sourceRevision: revision1214
+        )
+        let currentServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true,
+            serverSupportsQwen435B: true,
+            serverPinsDeepSeek41VisionRevision: false
+        )
+        let olderServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true,
+            serverSupportsQwen435B: true,
+            serverPinsDeepSeek41VisionRevision: true
+        )
+
+        var config = ServerConfiguration.Config(visionPath: "/tmp/v41-vision.gguf")
+        config.visionEnabled = true
+
+        XCTAssertNil(config.validationErrors(
+            modelProfile: model1214,
+            visionProfile: vision1214,
+            launchTarget: currentServer
+        )[.visionPath])
+
+        XCTAssertTrue(
+            config.validationErrors(
+                modelProfile: model1214,
+                visionProfile: originalVision,
+                launchTarget: currentServer
+            )[.visionPath]?.contains("different checkpoint") == true
+        )
+
+        XCTAssertTrue(
+            config.validationErrors(
+                modelProfile: unrevisionedModel,
+                visionProfile: originalVision,
+                launchTarget: currentServer
+            )[.visionPath]?.contains("source revision metadata") == true
+        )
+
+        XCTAssertNil(config.validationErrors(
+            modelProfile: originalModel,
+            visionProfile: originalVision,
+            launchTarget: olderServer
+        )[.visionPath])
+
+        XCTAssertNil(config.validationErrors(
+            modelProfile: model1214,
+            visionProfile: originalVision,
+            launchTarget: olderServer
+        )[.visionPath])
+
+        XCTAssertNil(config.validationErrors(
+            modelProfile: unrevisionedModel,
+            visionProfile: originalVision,
+            launchTarget: olderServer
+        )[.visionPath])
+
+        XCTAssertTrue(
+            config.validationErrors(
+                modelProfile: originalModel,
+                visionProfile: vision1214,
+                launchTarget: olderServer
+            )[.visionPath]?.contains("only accepts the original") == true
+        )
+
+        XCTAssertTrue(
+            config.validationErrors(
+                modelProfile: model1214,
+                visionProfile: vision1214,
+                launchTarget: olderServer
+            )[.visionPath]?.contains("update ds4-server") == true
+        )
+    }
 }

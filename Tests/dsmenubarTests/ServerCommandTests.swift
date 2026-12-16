@@ -683,7 +683,8 @@ final class ServerCommandTests: XCTestCase {
             family: .deepSeek41,
             architecture: "deepseek41",
             contextLength: 1_048_576,
-            hasVisualRouterBiases: true
+            hasVisualRouterBiases: true,
+            sourceRevision: DS4Checkpoint.deepSeek41OriginalVisionRevision
         )
         var config = ServerConfiguration.Config().selectingModel(path: "/tmp/v41.gguf", profile: model)
         XCTAssertEqual(config.ctxSize, DS4TuningProfile.defaults(for: model).ctxSize)
@@ -694,7 +695,8 @@ final class ServerCommandTests: XCTestCase {
         let vision = DS4VisionProfile(
             kind: .deepSeek41,
             architecture: "deepseek4-vision",
-            projectionDimension: 5_120
+            projectionDimension: 5_120,
+            sourceRevision: DS4Checkpoint.deepSeek41OriginalVisionRevision
         )
 
         let args = DS4ServerCommand.arguments(
@@ -710,6 +712,112 @@ final class ServerCommandTests: XCTestCase {
             "--ctx", "\(config.ctxSize)", "--host", "127.0.0.1", "--port", "8000", "--power", "100",
             "--vision", "/tmp/v41-vision.gguf"
         ])
+    }
+
+    func testDeepSeek41CommandRespectsServerVisionRevisionPairing() {
+        let originalRevision = DS4Checkpoint.deepSeek41OriginalVisionRevision
+        let revision1214 = "8108c1f477ea07125394e8be834696f6f9b13cfe"
+        let model1214 = DS4ModelProfile(
+            family: .deepSeek41,
+            architecture: "deepseek41",
+            contextLength: 1_048_576,
+            hasVisualRouterBiases: true,
+            sourceRevision: revision1214
+        )
+        let originalVision = DS4VisionProfile(
+            kind: .deepSeek41,
+            architecture: "deepseek4-vision",
+            projectionDimension: 5_120,
+            sourceRevision: originalRevision
+        )
+        let vision1214 = DS4VisionProfile(
+            kind: .deepSeek41,
+            architecture: "deepseek4-vision",
+            projectionDimension: 5_120,
+            sourceRevision: revision1214
+        )
+        let currentServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true,
+            serverSupportsQwen435B: true,
+            serverPinsDeepSeek41VisionRevision: false
+        )
+        let olderServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwenNGramsInRAM: true,
+            serverSupportsQwen435B: true,
+            serverPinsDeepSeek41VisionRevision: true
+        )
+
+        var config = ServerConfiguration.Config().selectingModel(path: "/tmp/v41-1214.gguf", profile: model1214)
+        config.visionEnabled = true
+        config.visionPath = "/tmp/v41-vision.gguf"
+
+        let currentMatching = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/v41-1214.gguf",
+            resolvedMTPPath: "",
+            resolvedVisionPath: "/tmp/v41-vision.gguf",
+            modelProfile: model1214,
+            visionProfile: vision1214,
+            target: currentServer
+        )
+        XCTAssertTrue(currentMatching.contains("--vision"))
+
+        let currentMismatched = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/v41-1214.gguf",
+            resolvedMTPPath: "",
+            resolvedVisionPath: "/tmp/v41-vision.gguf",
+            modelProfile: model1214,
+            visionProfile: originalVision,
+            target: currentServer
+        )
+        XCTAssertFalse(currentMismatched.contains("--vision"))
+
+        var originalModel = model1214
+        originalModel.sourceRevision = originalRevision
+        var originalConfig = config
+        originalConfig.modelPath = "/tmp/v41-original.gguf"
+        let olderMatching = DS4ServerCommand.arguments(
+            configuration: originalConfig,
+            resolvedModelPath: originalConfig.modelPath,
+            resolvedMTPPath: "",
+            resolvedVisionPath: originalConfig.visionPath,
+            modelProfile: originalModel,
+            visionProfile: originalVision,
+            target: olderServer
+        )
+        XCTAssertTrue(olderMatching.contains("--vision"))
+        XCTAssertTrue(olderMatching.contains(originalConfig.visionPath))
+
+        let olderWithOriginalVision = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/v41-1214.gguf",
+            resolvedMTPPath: "",
+            resolvedVisionPath: "/tmp/v41-vision.gguf",
+            modelProfile: model1214,
+            visionProfile: originalVision,
+            target: olderServer
+        )
+        XCTAssertTrue(olderWithOriginalVision.contains("--vision"))
+
+        let olderWith1214Vision = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/v41-1214.gguf",
+            resolvedMTPPath: "",
+            resolvedVisionPath: "/tmp/v41-vision.gguf",
+            modelProfile: model1214,
+            visionProfile: vision1214,
+            target: olderServer
+        )
+        XCTAssertFalse(olderWith1214Vision.contains("--vision"))
     }
 
     func testModelAwareNumericConstraintsEnforceContextPowerAndStreamingMetadata() {

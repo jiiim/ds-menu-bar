@@ -191,7 +191,7 @@ enum DS4ServerCommand {
 
         if modelProfile.supportsVision && configuration.visionEnabled && !resolvedVisionPath.isEmpty &&
             !modelProfile.usesBuiltInVision(on: target) &&
-            (visionProfile?.isCompatible(with: modelProfile) ?? true) {
+            (visionProfile?.isCompatible(with: modelProfile, on: target) ?? true) {
             args += ["--vision", resolvedVisionPath]
         }
 

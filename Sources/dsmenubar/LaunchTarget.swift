@@ -36,6 +36,10 @@ struct DS4LaunchTarget: Equatable, Sendable {
     /// ds4-server loads the vision encoder stored after the language model in
     /// a Qwen4-35B-A3B GGUF, so the model needs no `--vision` file.
     var serverLoadsBuiltInQwenVision: Bool = false
+    /// Older ds4-server builds pin every DeepSeek V4.1 Flash vision sidecar
+    /// to the original checkpoint's source revision instead of matching the
+    /// language GGUF's `general.source.revision`.
+    var serverPinsDeepSeek41VisionRevision: Bool = false
 
     /// Nothing inspected: no M4 overrides, no Qwen SSD streaming, no Qwen
     /// n-gram preloading, and Qwen4-35B support unknown.
@@ -68,6 +72,11 @@ struct DS4LaunchTarget: Equatable, Sendable {
     /// a build from the two commits between them reads as streaming BF16
     /// and fails at launch with ds4's own error.
     static let qwenBuiltInVisionMarker = Data("override the one built into Qwen4-35B".utf8)
+    /// The original DeepSeek V4.1 Flash source revision literal that older
+    /// ds4-server builds embed. Current builds compare the language and
+    /// vision GGUFs' `general.source.revision` and carry no such literal.
+    static let deepSeek41PinnedVisionRevisionMarker =
+        Data("\(DS4Checkpoint.deepSeek41OriginalVisionRevision)\u{0}".utf8)
 
     /// An unreadable executable reads as having none of these; the launch
     /// fails on it either way.
@@ -94,7 +103,8 @@ struct DS4LaunchTarget: Equatable, Sendable {
             serverSupportsQwenNGramsInRAM: data.range(of: qwenNGramsInRAMMarker) != nil,
             serverSupportsQwen435B: data.range(of: qwen435BMarker) != nil,
             serverStreamsQwenBF16Experts: hasBuiltInVisionText,
-            serverLoadsBuiltInQwenVision: hasBuiltInVisionText
+            serverLoadsBuiltInQwenVision: hasBuiltInVisionText,
+            serverPinsDeepSeek41VisionRevision: data.range(of: deepSeek41PinnedVisionRevisionMarker) != nil
         )
     }
 }
