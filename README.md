@@ -90,8 +90,8 @@ instructions and model-format information. DS Menu Bar does not include
 DS Menu Bar recognizes DwarfStar GGUFs for DeepSeek V4 Flash and single-file
 DeepSeek V4 Pro, DeepSeek V4.1 Flash, Qwen3.8 Flash Next, Qwen4-35B-A3B
 (single-file Q4/BF16 and three-part BF16 GGUF via shard 1), GLM 5.2 (full),
-GLM 5.3 (full), and GLM 5.3 Flash, along with their applicable DwarfStar
-support files.
+GLM 5.3 (full), GLM 5.3 Flash, Mistral 5 Nano, and Mistral 5 Flash, along with
+their applicable DwarfStar support files.
 
 Distributed and multi-node split-model configurations, including the split
 DeepSeek V4 Pro pipeline, are not supported. DwarfStar-specific GGUFs are
@@ -195,9 +195,9 @@ current pane, up to the height of the screen. Return applies and Esc reverts.
   DSpark and legacy MTP lists are kept per model family. A file deleted from
   a mounted disk drops out; one on an unmounted volume stays, disabled.
   Clear Menu empties a list at once and changes no setting. A Qwen4-35B-A3B
-  GGUF that contains its own vision encoder uses it on a `ds4-server` that
-  loads it: Settings shows the encoder as included and the launch passes no
-  `--vision` file, even if a vision path is saved.
+  or Mistral 5 GGUF that contains its own vision encoder uses it on a
+  `ds4-server` that loads it: Settings shows the encoder as included and the
+  launch passes no `--vision` file, even if a vision path is saved.
 - **Server**: the HTTP host and port, browser client access, the default
   output token limit, and resident session batching.
 - **Performance**: context size, prefill chunk, GPU power limit, CPU helper

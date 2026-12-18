@@ -719,7 +719,18 @@ extension ServerConfiguration.Config {
                          source: "selected model Metal backend and ds4-server --power parser")
         case .prefillChunk:
             guard modelProfile.supportsManualPrefill else { return nil }
-            let familyMaximum = modelProfile.isQwen ? 65_536 : parserMax
+            let familyMaximum: Int
+            let source: String
+            if modelProfile.isQwen {
+                familyMaximum = 65_536
+                source = "Qwen Metal prefill graph and selected context"
+            } else if modelProfile.isMistral5 {
+                familyMaximum = 6_553
+                source = "Mistral 5 Metal prefill graph and selected context"
+            } else {
+                familyMaximum = parserMax
+                source = "ds4-server parser and selected context"
+            }
             let maximum = max(1, min(ctxSize, familyMaximum))
             let familyDefault = DS4TuningProfile.defaults(for: modelProfile.family).prefillChunk
             let recommended = min(familyDefault, maximum)
@@ -729,9 +740,7 @@ extension ServerConfiguration.Config {
                 sentinelDescription: "0 = Automatic",
                 recommendedValue: recommended,
                 units: "tokens",
-                source: modelProfile.isQwen
-                    ? "Qwen Metal prefill graph and selected context"
-                    : "ds4-server parser and selected context"
+                source: source
             )
         case .mixedPrefillQuantum:
             let glm53 = modelProfile.family == .glm53Full || modelProfile.family == .glm53Flash ||
@@ -900,6 +909,11 @@ extension ServerConfiguration.Config {
         }
         if modelProfile.family == .qwen435B,
            launchTarget.serverSupportsQwen435B == false,
+           errors[.serverPath] == nil {
+            errors[.serverPath] = "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
+        }
+        if modelProfile.isMistral5,
+           launchTarget.serverSupportsMistral5 == false,
            errors[.serverPath] == nil {
             errors[.serverPath] = "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
         }
@@ -1306,7 +1320,8 @@ extension ServerConfiguration.Config {
                 (mtpMode == .dspark && !profile.supportsDSpark) {
                 mtpMode = .off
             }
-        case .qwen38, .qwen435B, .glm52, .glm53Full, .glm53Flash, .glm5Full:
+        case .qwen38, .qwen435B, .glm52, .glm53Full, .glm53Flash, .glm5Full,
+             .mistral5Nano, .mistral5Flash, .mistral5:
             if mtpMode == .external || mtpMode == .dspark ||
                 (mtpMode == .embedded && !profile.supportsEmbeddedMTP) {
                 mtpMode = .off

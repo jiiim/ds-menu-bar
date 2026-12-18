@@ -139,12 +139,14 @@ extension SettingsView {
                     LabeledContent("Vision encoder") {
                         Text("Included in model").foregroundStyle(.secondary)
                     }
-                    integerRow(
-                        "Maximum image tokens",
-                        value: $draft.qwenImageMaxTokens,
-                        errorKey: .qwenImageMaxTokens,
-                        note: "DS4_QWEN4_IMAGE_MAX_TOKENS controls the Qwen vision resize budget."
-                    )
+                    if modelProfile.isQwen {
+                        integerRow(
+                            "Maximum image tokens",
+                            value: $draft.qwenImageMaxTokens,
+                            errorKey: .qwenImageMaxTokens,
+                            note: "DS4_QWEN4_IMAGE_MAX_TOKENS controls the Qwen vision resize budget."
+                        )
+                    }
                 } else if modelProfile.supportsVision {
                     Toggle("Use vision encoder", isOn: $draft.visionEnabled)
                     pathRow("Vision encoder", field: .vision, errorKey: .visionPath, help: visionHelp)
@@ -602,6 +604,9 @@ extension SettingsView {
                 ? "Qwen supports one or two embedded draft tokens on greedy requests, and one draft token when sampling with exact sampling. --mtp-draft controls legacy external MTP."
                 : "Qwen supports one or two embedded draft tokens. --mtp-draft controls legacy external MTP."
         }
+        if modelProfile.isMistral5 {
+            return "Mistral 5 uses its built-in one-token MTP predictor. --mtp-draft controls legacy external MTP."
+        }
         return "GLM uses its fixed built-in MTP cycle. --mtp-draft controls legacy external MTP."
     }
 
@@ -1001,6 +1006,8 @@ extension SettingsView {
         case .glm53Flash: return "Optional GLM 5.3 Flash vision encoder GGUF; required when enabled"
         case .deepSeek41: return "Matching DeepSeek V4.1 Flash vision encoder GGUF; required when enabled"
         case .qwen38, .qwen435B: return "Qwen3-VL mmproj GGUF (clip / qwen3vl_merger); required when enabled"
+        case .mistral5Nano, .mistral5Flash, .mistral5:
+            return "Matching Mistral 5 vision encoder GGUF (mistral5-vision); required when enabled"
         default: return "Compatible vision GGUF; required when enabled"
         }
     }

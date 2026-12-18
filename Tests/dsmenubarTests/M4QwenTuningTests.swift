@@ -19,7 +19,9 @@ final class M4QwenTuningTests: XCTestCase {
         ngramsInRAM: Bool = false,
         qwen435B: Bool? = nil,
         streamsQwenBF16: Bool = false,
-        builtInVision: Bool = false
+        builtInVision: Bool = false,
+        mistral5: Bool? = nil,
+        builtInMistral5Vision: Bool = false
     ) -> DS4LaunchTarget {
         DS4LaunchTarget(
             gpuIsM4: gpuIsM4,
@@ -29,7 +31,9 @@ final class M4QwenTuningTests: XCTestCase {
             serverSupportsQwenNGramsInRAM: ngramsInRAM,
             serverSupportsQwen435B: qwen435B,
             serverStreamsQwenBF16Experts: streamsQwenBF16,
-            serverLoadsBuiltInQwenVision: builtInVision
+            serverLoadsBuiltInQwenVision: builtInVision,
+            serverSupportsMistral5: mistral5,
+            serverLoadsBuiltInMistral5Vision: builtInMistral5Vision
         )
     }
 
@@ -234,7 +238,7 @@ final class M4QwenTuningTests: XCTestCase {
         let stock = try write("stock", [Data("Apple M4 Max\0".utf8)])
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: stock, gpuIsM4: true),
-            target(qwen435B: false)
+            target(qwen435B: false, mistral5: false)
         )
 
         let legacy = try write("legacy", DS4LaunchTarget.legacyM4QwenKernelMarkers + [
@@ -244,7 +248,7 @@ final class M4QwenTuningTests: XCTestCase {
         ])
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: legacy, gpuIsM4: true),
-            target(legacyKernels: true, streamsQwen: true, ngramsInRAM: true, qwen435B: true)
+            target(legacyKernels: true, streamsQwen: true, ngramsInRAM: true, qwen435B: true, mistral5: false)
         )
 
         // A rename of the others must not make the build read as older.
@@ -268,6 +272,19 @@ final class M4QwenTuningTests: XCTestCase {
         let pinnedV41 = try write("pinned-v41", [DS4LaunchTarget.deepSeek41PinnedVisionRevisionMarker])
         XCTAssertTrue(DS4LaunchTarget.inspecting(serverPath: pinnedV41).serverPinsDeepSeek41VisionRevision)
         XCTAssertFalse(DS4LaunchTarget.inspecting(serverPath: stock).serverPinsDeepSeek41VisionRevision)
+
+        let mistral5Initial = try write("mistral5-initial", [DS4LaunchTarget.mistral5Marker])
+        let initialTarget = DS4LaunchTarget.inspecting(serverPath: mistral5Initial)
+        XCTAssertEqual(initialTarget.serverSupportsMistral5, true)
+        XCTAssertFalse(initialTarget.serverLoadsBuiltInMistral5Vision)
+
+        let mistral5Current = try write("mistral5-current", [
+            DS4LaunchTarget.mistral5Marker,
+            DS4LaunchTarget.mistral5BuiltInVisionMarker
+        ])
+        let currentMistralTarget = DS4LaunchTarget.inspecting(serverPath: mistral5Current)
+        XCTAssertEqual(currentMistralTarget.serverSupportsMistral5, true)
+        XCTAssertTrue(currentMistralTarget.serverLoadsBuiltInMistral5Vision)
 
         let missing = directory.appendingPathComponent("missing").path
         XCTAssertEqual(

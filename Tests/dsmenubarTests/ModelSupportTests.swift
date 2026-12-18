@@ -2195,6 +2195,154 @@ final class ModelSupportTests: XCTestCase {
         )
     }
 
+    func testMistral5NanoAndFlashDetectionVisionAndDefaults() throws {
+        let nanoURL = temporaryURL()
+        let flashURL = temporaryURL()
+        let miniURL = temporaryURL()
+        let visionNanoURL = temporaryURL()
+        let visionFlashURL = temporaryURL()
+        defer {
+            for url in [nanoURL, flashURL, miniURL, visionNanoURL, visionFlashURL] {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        // Nano with embedded vision GGUF on a 64 KiB boundary after the tensor payload.
+        var nanoData = makeGGUF(
+            architecture: "mistral5",
+            stringMetadata: ["mistral5.hybrid_layer_pattern": "MMEMEM*E-"],
+            uint32Metadata: [
+                "mistral5.embedding_length": 3_072,
+                "mistral5.block_count": 44,
+                "mistral5.expert_count": 512,
+                "mistral5.context_length": 262_144,
+                "mistral5.nextn_predict_layers": 1,
+                "general.alignment": 32
+            ],
+            tensorDimensions: ["token_embd.weight": [32, 2]],
+            tensorTypes: ["token_embd.weight": 39] // MXFP4: 2 blocks * 17 bytes = 34 bytes
+        )
+        let dataStart = (nanoData.count + 31) / 32 * 32
+        let payloadEnd = dataStart + 34
+        let visionOffset = (payloadEnd + 65_535) / 65_536 * 65_536
+        nanoData.append(Data(count: visionOffset - nanoData.count))
+        nanoData.append(makeGGUF(
+            architecture: "mistral5-vision",
+            uint32Metadata: ["mistral5.vision.projection_dim": 3_072]
+        ))
+        try nanoData.write(to: nanoURL)
+
+        let nano = try GGUFModelInspector.profile(at: nanoURL.path)
+        XCTAssertEqual(nano.family, .mistral5Nano)
+        XCTAssertEqual(nano.displayName, "Mistral 5 Nano")
+        XCTAssertEqual(nano.contextLength, 262_144)
+        XCTAssertEqual(nano.mistral5MoELayerCount, 3)
+        XCTAssertEqual(nano.cacheableExpertCount, 3 * 512)
+        XCTAssertTrue(nano.isMistral5)
+        XCTAssertTrue(nano.supportsEmbeddedMTP)
+        XCTAssertTrue(nano.alwaysUsesExactMTPSampling)
+        XCTAssertTrue(nano.supportsVision)
+        XCTAssertTrue(nano.hasBuiltInMistral5Vision)
+        XCTAssertTrue(nano.fillsSSDExpertCacheOnDemand)
+        XCTAssertTrue(nano.supportsManualPrefill)
+        XCTAssertTrue(nano.requiresFullPower)
+        XCTAssertFalse(nano.supportsExternalMTP)
+        XCTAssertFalse(nano.supportsDSpark)
+        XCTAssertFalse(nano.supportsBatchedEmbeddedMTP)
+
+        let builtInServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: true
+        )
+        let externalOnlyServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: false
+        )
+        XCTAssertTrue(nano.usesBuiltInVision(on: builtInServer))
+        XCTAssertFalse(nano.usesBuiltInVision(on: externalOnlyServer))
+
+        // Text-only Flash GGUF (no appended vision GGUF).
+        try makeGGUF(
+            architecture: "mistral5",
+            stringMetadata: ["mistral5.hybrid_layer_pattern": "ME*E"],
+            uint32Metadata: [
+                "mistral5.embedding_length": 5_632,
+                "mistral5.block_count": 56,
+                "mistral5.expert_count": 512,
+                "mistral5.context_length": 262_144,
+                "mistral5.nextn_predict_layers": 1
+            ]
+        ).write(to: flashURL)
+        let flash = try GGUFModelInspector.profile(at: flashURL.path)
+        XCTAssertEqual(flash.family, .mistral5Flash)
+        XCTAssertEqual(flash.displayName, "Mistral 5 Flash")
+        XCTAssertEqual(flash.mistral5MoELayerCount, 2)
+        XCTAssertFalse(flash.hasBuiltInMistral5Vision)
+        XCTAssertFalse(flash.usesBuiltInVision(on: builtInServer))
+
+        // Generic/Mini Mistral 5 shape.
+        try makeGGUF(
+            architecture: "mistral5",
+            uint32Metadata: ["mistral5.embedding_length": 128]
+        ).write(to: miniURL)
+        let mini = try GGUFModelInspector.profile(at: miniURL.path)
+        XCTAssertEqual(mini.family, .mistral5)
+        XCTAssertEqual(mini.displayName, "Mistral 5")
+        XCTAssertFalse(mini.supportsEmbeddedMTP)
+
+        // External mistral5-vision encoder is rejected as a main model and matches by projection_dim.
+        try makeGGUF(
+            architecture: "mistral5-vision",
+            uint32Metadata: ["mistral5.vision.projection_dim": 3_072]
+        ).write(to: visionNanoURL)
+        try makeGGUF(
+            architecture: "mistral5-vision",
+            uint32Metadata: ["mistral5.vision.projection_dim": 5_632]
+        ).write(to: visionFlashURL)
+        let visionAsMain = try GGUFModelInspector.profile(at: visionNanoURL.path)
+        XCTAssertTrue(visionAsMain.isSupportArtifact)
+        XCTAssertEqual(visionAsMain.displayName, "Mistral 5 vision encoder GGUF")
+
+        let nanoVision = GGUFModelInspector.visionProfile(for: visionNanoURL.path, relativeTo: nil)
+        let flashVision = GGUFModelInspector.visionProfile(for: visionFlashURL.path, relativeTo: nil)
+        XCTAssertEqual(nanoVision.kind, .mistral5)
+        XCTAssertTrue(nanoVision.isCompatible(with: nano))
+        XCTAssertFalse(nanoVision.isCompatible(with: flash))
+        XCTAssertTrue(flashVision.isCompatible(with: flash))
+        XCTAssertFalse(flashVision.isCompatible(with: nano))
+
+        // Defaults and memory warnings.
+        let gib: UInt64 = 1_024 * 1_024 * 1_024
+        let nano128Defaults = DS4TuningProfile.defaults(for: nano, physicalMemoryBytes: 128 * gib)
+        XCTAssertEqual(nano128Defaults.mtpMode, .embedded)
+        XCTAssertEqual(nano128Defaults.ctxSize, 262_144)
+        XCTAssertFalse(nano128Defaults.ssdStreamingEnabled)
+
+        var bigFlash = flash
+        bigFlash.modelFileSizeBytes = 226 * gib
+        XCTAssertTrue(DS4TuningProfile.defaults(for: bigFlash, physicalMemoryBytes: 128 * gib).ssdStreamingEnabled)
+        XCTAssertTrue(DS4TuningProfile.defaults(for: bigFlash, physicalMemoryBytes: 192 * gib).ssdStreamingEnabled)
+        XCTAssertFalse(DS4TuningProfile.defaults(for: bigFlash, physicalMemoryBytes: 512 * gib).ssdStreamingEnabled)
+        XCTAssertNotNil(bigFlash.residentMemoryWarning(
+            ssdStreamingEnabled: false,
+            target: builtInServer,
+            physicalMemoryBytes: 128 * gib
+        ))
+        XCTAssertNil(bigFlash.residentMemoryWarning(
+            ssdStreamingEnabled: true,
+            target: builtInServer,
+            physicalMemoryBytes: 128 * gib
+        ))
+    }
+
     private func inspect(architecture: String) throws -> DS4ModelProfile {
         let url = temporaryURL()
         try makeGGUF(architecture: architecture).write(to: url)

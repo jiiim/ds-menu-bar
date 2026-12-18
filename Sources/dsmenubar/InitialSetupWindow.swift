@@ -24,8 +24,8 @@ struct InitialSetupView: View {
     private var displayedServerError: String? {
         if let serverError { return serverError }
         if let modelProfile,
-           modelProfile.family == .qwen435B,
-           launchTarget.serverSupportsQwen435B == false {
+           (modelProfile.family == .qwen435B && launchTarget.serverSupportsQwen435B == false) ||
+               (modelProfile.isMistral5 && launchTarget.serverSupportsMistral5 == false) {
             return "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
         }
         return nil

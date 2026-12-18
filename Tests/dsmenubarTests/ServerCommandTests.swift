@@ -1702,6 +1702,90 @@ final class ServerCommandTests: XCTestCase {
         XCTAssertFalse(arguments(model, builtIn: true).contains("--vision"))
     }
 
+    func testMistral5CommandEmitsEmbeddedMTPOnDemandSSDAndBuiltInVision() {
+        let nano = DS4ModelProfile(
+            family: .mistral5Nano,
+            architecture: "mistral5",
+            contextLength: 262_144,
+            blockCount: 44,
+            expertCount: 512,
+            nextnPredictLayers: 1,
+            embeddingLength: 3_072,
+            mistral5MoELayerCount: 28,
+            hasBuiltInMistral5Vision: true
+        )
+        let nanoVision = DS4VisionProfile(
+            kind: .mistral5,
+            architecture: "mistral5-vision",
+            projectionDimension: 3_072
+        )
+        let currentServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: true
+        )
+        let externalOnlyServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: false
+        )
+
+        var config = ServerConfiguration.Config().selectingModel(path: "/tmp/nano.gguf", profile: nano)
+        config.prefillChunk = 4_096
+        config.mtpMode = .embedded
+        config.mtpTiming = true
+        config.mtpExactSampling = true
+        config.ssdStreamingEnabled = true
+        config.ssdStreamingCold = true
+        config.ssdStreamingCacheExperts = "40GB"
+        config.ssdStreamingFullLayers = 8
+        config.ssdStreamingPreloadExperts = 500
+        config.visionEnabled = true
+        config.visionPath = "/tmp/m5-vision.gguf"
+
+        let args = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/nano.gguf",
+            resolvedMTPPath: "",
+            resolvedVisionPath: "/tmp/m5-vision.gguf",
+            modelProfile: nano,
+            visionProfile: nanoVision,
+            target: currentServer
+        )
+        XCTAssertTrue(args.contains("--prefill-chunk"))
+        XCTAssertTrue(args.contains("4096"))
+        XCTAssertTrue(args.contains("--mtp"))
+        XCTAssertTrue(args.contains("--mtp-timing"))
+        XCTAssertFalse(args.contains("--mtp-exact-sampling"))
+        XCTAssertTrue(args.contains("--ssd-streaming"))
+        XCTAssertTrue(args.contains("--ssd-streaming-cache-experts"))
+        XCTAssertTrue(args.contains("40GB"))
+        XCTAssertFalse(args.contains("--ssd-streaming-cold"))
+        XCTAssertFalse(args.contains("--ssd-streaming-full-layers"))
+        XCTAssertFalse(args.contains("--ssd-streaming-preload-experts"))
+        XCTAssertFalse(args.contains("--vision"))
+        XCTAssertTrue(DS4ServerCommand.managedEnvironmentKeys(for: nano).isEmpty)
+
+        // Older Mistral 5 server (without built-in vision loader) passes --vision.
+        let externalArgs = DS4ServerCommand.arguments(
+            configuration: config,
+            resolvedModelPath: "/tmp/nano.gguf",
+            resolvedMTPPath: "",
+            resolvedVisionPath: "/tmp/m5-vision.gguf",
+            modelProfile: nano,
+            visionProfile: nanoVision,
+            target: externalOnlyServer
+        )
+        XCTAssertTrue(externalArgs.contains("--vision"))
+        XCTAssertTrue(externalArgs.contains("/tmp/m5-vision.gguf"))
+    }
+
     func testConfiguredHostReachesTheServerWithOnlyBracketsStripped() {
         let expected = [
             ("0.0.0.0", "0.0.0.0"),

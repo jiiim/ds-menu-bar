@@ -18,6 +18,9 @@ enum DS4ModelFamily: String, Codable, Equatable {
     case glm53Full
     case glm53Flash
     case glm5Full
+    case mistral5Nano
+    case mistral5Flash
+    case mistral5
     case supportModel
     case unknown
 }
@@ -76,6 +79,13 @@ struct DS4ModelProfile: Equatable {
     /// nil when the key is missing. Servers that pair V4.1 vision sidecars by
     /// checkpoint require the encoder to carry the same revision.
     var sourceRevision: String?
+    /// Number of routed MoE blocks parsed from `mistral5.hybrid_layer_pattern`.
+    var mistral5MoELayerCount: Int?
+    /// True when a Mistral 5 GGUF carries its BF16 vision encoder on a 64 KiB
+    /// boundary after the language model tensors.
+    var hasBuiltInMistral5Vision: Bool
+    /// Total file size in bytes when read from an inspected GGUF.
+    var modelFileSizeBytes: UInt64?
 
     init(
         family: DS4ModelFamily,
@@ -96,7 +106,10 @@ struct DS4ModelProfile: Equatable {
         isSplitQwenModel: Bool = false,
         splitModelError: String? = nil,
         hasBuiltInQwenVision: Bool = false,
-        sourceRevision: String? = nil
+        sourceRevision: String? = nil,
+        mistral5MoELayerCount: Int? = nil,
+        hasBuiltInMistral5Vision: Bool = false,
+        modelFileSizeBytes: UInt64? = nil
     ) {
         self.family = family
         self.architecture = architecture
@@ -117,6 +130,9 @@ struct DS4ModelProfile: Equatable {
         self.hasBuiltInQwenVision = hasBuiltInQwenVision
         self.splitModelError = splitModelError
         self.sourceRevision = sourceRevision
+        self.mistral5MoELayerCount = mistral5MoELayerCount
+        self.hasBuiltInMistral5Vision = hasBuiltInMistral5Vision
+        self.modelFileSizeBytes = modelFileSizeBytes
     }
 
     var displayName: String {
@@ -131,6 +147,9 @@ struct DS4ModelProfile: Equatable {
         case .glm53Full: return "GLM 5.3 (full)"
         case .glm53Flash: return "GLM 5.3 Flash"
         case .glm5Full: return "GLM 5.x (full)"
+        case .mistral5Nano: return "Mistral 5 Nano"
+        case .mistral5Flash: return "Mistral 5 Flash"
+        case .mistral5: return "Mistral 5"
         case .supportModel:
             switch architecture {
             case "deepseek4_mtp_support": return "DeepSeek legacy MTP support GGUF"
@@ -138,6 +157,7 @@ struct DS4ModelProfile: Equatable {
             case "deepseek41-dspark": return "DeepSeek V4.1 Flash DSpark support GGUF"
             case "glm5-next-vision": return "GLM 5.3 Flash vision encoder GGUF"
             case "deepseek4-vision": return "DeepSeek vision encoder GGUF"
+            case "mistral5-vision": return "Mistral 5 vision encoder GGUF"
             case "clip": return "Vision projector GGUF"
             default: return "Support GGUF (not a main model)"
             }
@@ -146,6 +166,9 @@ struct DS4ModelProfile: Equatable {
     }
 
     var isQwen: Bool { family == .qwen38 || family == .qwen435B }
+    var isMistral5: Bool {
+        family == .mistral5Nano || family == .mistral5Flash || family == .mistral5
+    }
     /// True when the routed experts are unquantized BF16.
     var hasBF16Experts: Bool {
         routedExpertTypes?.contains(Self.bf16TensorType) == true
@@ -157,13 +180,16 @@ struct DS4ModelProfile: Equatable {
             return (nextnPredictLayers ?? 0) > 0
         case .glm52, .glm53Full, .glm53Flash, .glm5Full:
             return (nextnPredictLayers ?? 0) > 0
+        case .mistral5Nano, .mistral5Flash, .mistral5:
+            return (nextnPredictLayers ?? 0) > 0
         default:
             return false
         }
     }
-    /// Qwen4-35B-A3B always enables exact sampling whenever `--mtp` is used.
+    /// Qwen4-35B-A3B and Mistral 5 always use exact target-distribution
+    /// sampling whenever `--mtp` is enabled.
     var alwaysUsesExactMTPSampling: Bool {
-        family == .qwen435B && supportsEmbeddedMTP
+        (family == .qwen435B || isMistral5) && supportsEmbeddedMTP
     }
     /// True for DeepSeek V4 Pro. ds4 selects Pro by its shape: 61 layers and
     /// an embedding width of 7168, against 43 and 4096 for Flash.
@@ -187,7 +213,7 @@ struct DS4ModelProfile: Equatable {
         isQwen && supportsEmbeddedMTP
     }
     var supportsVision: Bool {
-        family == .glm53Flash || family == .deepSeek41 || isQwen ||
+        family == .glm53Flash || family == .deepSeek41 || isQwen || isMistral5 ||
             isFlashVisionExperimental
     }
     /// Qwen streams routed experts from a single-file GGUF, on ds4-server
@@ -199,10 +225,11 @@ struct DS4ModelProfile: Equatable {
         return target.serverStreamsQwenExperts &&
             (!hasBF16Experts || target.serverStreamsQwenBF16Experts)
     }
-    /// A Qwen4-35B-A3B GGUF with its own vision encoder, on a ds4-server that
-    /// loads it. No `--vision` file is chosen or passed.
+    /// A Qwen4-35B-A3B or Mistral 5 GGUF with its own vision encoder, on a
+    /// ds4-server that loads it. No `--vision` file is chosen or passed.
     func usesBuiltInVision(on target: DS4LaunchTarget) -> Bool {
-        family == .qwen435B && hasBuiltInQwenVision && target.serverLoadsBuiltInQwenVision
+        (family == .qwen435B && hasBuiltInQwenVision && target.serverLoadsBuiltInQwenVision) ||
+            (isMistral5 && hasBuiltInMistral5Vision && target.serverLoadsBuiltInMistral5Vision)
     }
     /// Qwen can preload native BF16 n-grams into host RAM only when the
     /// selected ds4-server accepts `--ngrams-in-ram` and the GGUF includes
@@ -293,9 +320,43 @@ struct DS4ModelProfile: Equatable {
             }
             return nil
 
+        case .mistral5Nano, .mistral5Flash:
+            guard !streaming else { return nil }
+            let isFlash = family == .mistral5Flash
+            guard let weightsGiB = residentWeightPressureGiB(
+                memoryGiB: memoryGiB,
+                fallbackWeightsGiB: isFlash ? 147 : 55,
+                headroomGiB: isFlash ? 24 : 16
+            ) else { return nil }
+            let consequence = memoryGiB <= weightsGiB
+                ? "too much for this Mac's memory once context is added"
+                : "leaving little room for context on this Mac"
+            let action = isFlash
+                ? "Turn on SSD streaming on the Performance pane."
+                : "Turn on SSD streaming on the Performance pane, or choose a smaller quantization."
+            return "\(displayName) needs about \(weightsGiB) GiB for its weights alone, \(consequence). \(action)"
+
         default:
             return nil
         }
+    }
+
+    /// Rounded weight footprint in GiB when resident weights do not leave
+    /// `headroomGiB` free in `memoryGiB`. Returns nil when no file size (or
+    /// fallback) is available or the weights fit within the headroom.
+    func residentWeightPressureGiB(
+        memoryGiB: UInt64,
+        fallbackWeightsGiB: UInt64? = nil,
+        headroomGiB: UInt64
+    ) -> UInt64? {
+        let bytesGiB = modelFileSizeBytes.map {
+            ($0 + 536_870_912) / (1_024 * 1_024 * 1_024)
+        }
+        guard let weightsGiB = bytesGiB ?? fallbackWeightsGiB,
+              weightsGiB > 0,
+              memoryGiB < weightsGiB + headroomGiB
+        else { return nil }
+        return weightsGiB
     }
     /// The largest context this model is given by default when the Mac's
     /// memory rules out its native one. Qwen4-35B BF16 weights are 66.92 GiB,
@@ -376,14 +437,16 @@ struct DS4ModelProfile: Equatable {
             : "leaving little room on this Mac"
         return "Preloading \(displayName) BF16 n-grams adds about \(ngramGiB) GiB of host RAM, \(consequence). Turn off n-gram preloading to read selected rows from disk."
     }
-    /// Qwen fills its expert cache on demand: ds4 refuses full resident
-    /// layers and preloaded experts for it and reads the cold option only on
-    /// the DeepSeek and GLM paths.
-    var fillsSSDExpertCacheOnDemand: Bool { isQwen }
-    var supportsManualPrefill: Bool { family == .deepSeek || isQwen || family == .unknown }
+    /// Qwen and Mistral 5 fill their SSD expert caches on demand: ds4 uses
+    /// only `--ssd-streaming` and `--ssd-streaming-cache-experts` for them,
+    /// and reads the cold, full-layer, and preload options only on DeepSeek
+    /// and GLM paths.
+    var fillsSSDExpertCacheOnDemand: Bool { isQwen || isMistral5 }
+    var supportsManualPrefill: Bool { family == .deepSeek || isQwen || isMistral5 || family == .unknown }
     var requiresFullPower: Bool {
         switch family {
-        case .deepSeek41, .qwen38, .qwen435B, .glm52, .glm53Full, .glm53Flash, .glm5Full: return true
+        case .deepSeek41, .qwen38, .qwen435B, .glm52, .glm53Full, .glm53Flash, .glm5Full,
+             .mistral5Nano, .mistral5Flash, .mistral5: return true
         default: return false
         }
     }
@@ -395,6 +458,10 @@ struct DS4ModelProfile: Equatable {
     }
     var isFullGLM: Bool { family == .glm52 || family == .glm53Full || family == .glm5Full }
     private var routedLayerCount: Int? {
+        if isMistral5 {
+            guard let layers = mistral5MoELayerCount, layers > 0 else { return nil }
+            return layers
+        }
         guard let blocks = blockCount, blocks > 0 else { return nil }
         let nextn = min(blocks, max(0, nextnPredictLayers ?? 0))
         let normalLayers = blocks - nextn
@@ -424,6 +491,8 @@ struct DS4ModelProfile: Equatable {
     static let unknown = Self(family: .unknown, architecture: nil)
     static let bf16TensorType: UInt32 = 30
     static let qwen435BEmbeddingLength = 2_048
+    static let mistral5NanoEmbeddingLength = 3_072
+    static let mistral5FlashEmbeddingLength = 5_632
     private static let proBlockCount = 61
     private static let proEmbeddingLength = 7_168
 
@@ -440,10 +509,12 @@ struct DS4ModelProfile: Equatable {
             return Self(family: .deepSeek41, architecture: normalized, contextLength: 1_048_576)
         case "qwen4exp":
             return Self(family: .qwen38, architecture: normalized, contextLength: 262_144)
+        case "mistral5":
+            return Self(family: .mistral5, architecture: normalized, contextLength: 262_144)
         case "deepseek4_mtp_support":
             return Self(family: .supportModel, architecture: normalized)
         case "deepseek4-dspark", "deepseek41-dspark", "glm5-next-vision",
-             "deepseek4-vision", "clip":
+             "deepseek4-vision", "mistral5-vision", "clip":
             return Self(family: .supportModel, architecture: normalized)
         default:
             return Self(family: .unknown, architecture: normalized)
@@ -590,6 +661,11 @@ struct DS4TuningProfile: Codable, Equatable {
             if family != .glm52 { profile.mixedPrefillQuantum = 1_024 }
         case .glm53Flash:
             profile.mixedPrefillQuantum = 1_024
+        case .mistral5Flash:
+            // Even the smallest Mistral 5 Flash GGUF (~134 GiB) exceeds 128 GB Macs.
+            if memoryGiB < 192 {
+                profile.ssdStreamingEnabled = true
+            }
         default:
             break
         }
@@ -604,6 +680,13 @@ struct DS4TuningProfile: Codable, Equatable {
             for: modelProfile.family,
             physicalMemoryBytes: physicalMemoryBytes
         )
+        if modelProfile.family == .mistral5Flash,
+           modelProfile.residentWeightPressureGiB(
+               memoryGiB: physicalMemoryBytes / (1_024 * 1_024 * 1_024),
+               headroomGiB: 24
+           ) != nil {
+            profile.ssdStreamingEnabled = true
+        }
         if let limit = modelProfile.memoryLimitedContext(physicalMemoryBytes: physicalMemoryBytes) {
             profile.ctxSize = min(profile.ctxSize, limit)
         }
@@ -616,9 +699,11 @@ struct DS4TuningProfile: Codable, Equatable {
         if modelProfile.family == .deepSeek41 {
             profile.mtpPath = Self.deepSeek41DSparkDefaultPath
         }
-        if modelProfile.isQwen && modelProfile.supportsEmbeddedMTP {
+        if (modelProfile.isQwen || modelProfile.isMistral5) && modelProfile.supportsEmbeddedMTP {
             profile.mtpMode = .embedded
-            profile.qwenMTPDepth = .automatic
+            if modelProfile.isQwen {
+                profile.qwenMTPDepth = .automatic
+            }
         }
         return profile
     }
@@ -880,6 +965,7 @@ enum DS4VisionKind: Equatable {
     case deepSeek41
     case deepSeekVision
     case qwen38
+    case mistral5
     case incompatible
     case unavailable
 }
@@ -929,6 +1015,10 @@ struct DS4VisionProfile: Equatable {
             return projectionDimension == DS4Checkpoint.flashVisionExperimentalProjection
         case (.qwen38, _) where model.isQwen:
             guard let projectionDimension, let embedding = model.embeddingLength else { return true }
+            return projectionDimension == embedding
+        case (.mistral5, _) where model.isMistral5:
+            guard let projectionDimension else { return false }
+            guard let embedding = model.embeddingLength else { return true }
             return projectionDimension == embedding
         default:
             return false
@@ -1073,6 +1163,16 @@ private final class GGUFReader {
            snapshot.positiveInteger("qwen4exp.embedding_length") == DS4ModelProfile.qwen435BEmbeddingLength {
             profile = DS4ModelProfile(family: .qwen435B, architecture: prefix, contextLength: 1_048_576)
         }
+        if profile.family == .mistral5 {
+            switch snapshot.positiveInteger("mistral5.embedding_length") {
+            case DS4ModelProfile.mistral5NanoEmbeddingLength:
+                profile = DS4ModelProfile(family: .mistral5Nano, architecture: prefix, contextLength: 262_144)
+            case DS4ModelProfile.mistral5FlashEmbeddingLength:
+                profile = DS4ModelProfile(family: .mistral5Flash, architecture: prefix, contextLength: 262_144)
+            default:
+                break
+            }
+        }
         // ds4 reads the DeepSeek V4.1 shape under its Hugging Face config
         // names; the other families use the llama.cpp names.
         let shape = profile.family == .deepSeek41
@@ -1139,6 +1239,13 @@ private final class GGUFReader {
         }
         profile.hasVisualRouterBiases = profile.family == .deepSeek41 &&
             profile.blockCount.map { snapshot.visualRouterLayers.isSuperset(of: 0..<$0) } == true
+        profile.modelFileSizeBytes = snapshot.fileSize
+        if profile.isMistral5 {
+            if let pattern = snapshot.strings["mistral5.hybrid_layer_pattern"] {
+                profile.mistral5MoELayerCount = Self.mistral5MoELayerCount(from: pattern)
+            }
+            profile.hasBuiltInMistral5Vision = snapshot.hasBuiltInMistral5Vision
+        }
         if profile.family == .deepSeek41 {
             profile.sourceRevision = snapshot.strings["general.source.revision"]
         }
@@ -1272,6 +1379,12 @@ private final class GGUFReader {
             default:
                 return DS4VisionProfile(kind: .incompatible, architecture: architecture, projectionDimension: nil)
             }
+        case "mistral5-vision":
+            return DS4VisionProfile(
+                kind: .mistral5,
+                architecture: architecture,
+                projectionDimension: snapshot.integer("mistral5.vision.projection_dim")
+            )
         case "clip":
             guard snapshot.string("clip.projector_type")?.lowercased() == "qwen3vl_merger" else {
                 return DS4VisionProfile(kind: .incompatible, architecture: architecture, projectionDimension: nil)
@@ -1300,6 +1413,7 @@ private final class GGUFReader {
         /// just past the n-gram tensor, rounded up to the file's alignment.
         /// Nil without a BF16 n-gram tensor.
         var qwenNGramAlignedEnd: UInt64?
+        var hasBuiltInMistral5Vision = false
         var fileSize: UInt64 = 0
 
         func string(_ key: String) -> String? {
@@ -1369,6 +1483,10 @@ private final class GGUFReader {
         }
 
         var ngramRelativeOffset: UInt64?
+        let isMistral5 = snapshot.string("general.architecture")?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mistral5"
+        var mistral5MaxTensorRelativeEnd: UInt64 = 0
+        var mistral5TensorSizesValid = true
         for _ in 0..<tensorCount {
             let name = try readString()
             let dimensionCount = try readUInt32()
@@ -1383,6 +1501,17 @@ private final class GGUFReader {
                 snapshot.qwenNGramType = tensorType
                 ngramRelativeOffset = tensorOffset
             }
+            if isMistral5 && mistral5TensorSizesValid {
+                if let bytes = Self.tensorByteCount(type: tensorType, dimensions: dimensions),
+                   bytes > 0,
+                   case let (end, false) = tensorOffset.addingReportingOverflow(bytes) {
+                    if end > mistral5MaxTensorRelativeEnd {
+                        mistral5MaxTensorRelativeEnd = end
+                    }
+                } else {
+                    mistral5TensorSizesValid = false
+                }
+            }
             if name.hasPrefix("blk."), name.hasSuffix(".exp_probs_b_vl.bias") {
                 let start = name.index(name.startIndex, offsetBy: 4)
                 let end = name.index(name.endIndex, offsetBy: -".exp_probs_b_vl.bias".count)
@@ -1394,16 +1523,27 @@ private final class GGUFReader {
             }
         }
         snapshot.fileSize = fileSize
+        let alignment = snapshot.positiveInteger("general.alignment").map(UInt64.init) ?? 32
+        let dataStart = Self.alignedUp(offset, to: alignment)
+        if isMistral5 && mistral5TensorSizesValid,
+           case let (end, false) = dataStart.addingReportingOverflow(mistral5MaxTensorRelativeEnd) {
+            let visionOffset = Self.alignedUp(end, to: 65_536)
+            if visionOffset < fileSize, fileSize - visionOffset >= 4 {
+                try handle.seek(toOffset: visionOffset)
+                offset = visionOffset
+                if (try? readUInt32()) == 0x46554747 {
+                    snapshot.hasBuiltInMistral5Vision = true
+                }
+            }
+        }
         if let relative = ngramRelativeOffset,
            let dimensions = snapshot.qwenNGramDimensions,
            snapshot.qwenNGramType == DS4ModelProfile.bf16TensorType {
-            let alignment = snapshot.positiveInteger("general.alignment").map(UInt64.init) ?? 32
             var bytes: UInt64? = 2
             for dimension in dimensions {
                 bytes = bytes.flatMap { $0.multipliedReportingOverflow(by: dimension) }
                     .flatMap { $0.overflow ? nil : $0.partialValue }
             }
-            let dataStart = Self.alignedUp(offset, to: alignment)
             if let bytes,
                case let (end, false) = dataStart.addingReportingOverflow(relative),
                case let (total, false) = end.addingReportingOverflow(bytes) {
@@ -1411,6 +1551,79 @@ private final class GGUFReader {
             }
         }
         return snapshot
+    }
+
+    private static func mistral5MoELayerCount(from pattern: String) -> Int? {
+        guard !pattern.isEmpty else { return nil }
+        let bytes = Array(pattern.utf8)
+        var pos = 0
+        var moeCount = 0
+        while pos < bytes.count {
+            let ch = bytes[pos]
+            if ch == UInt8(ascii: "M") || ch == UInt8(ascii: "*") {
+                if pos + 1 < bytes.count && bytes[pos + 1] == UInt8(ascii: "E") {
+                    moeCount += 1
+                    pos += 2
+                } else {
+                    pos += 1
+                }
+            } else if ch == UInt8(ascii: "-") {
+                pos += 1
+            } else {
+                return nil
+            }
+        }
+        return moeCount
+    }
+
+    /// Mirrors `gguf_types` / `tensor_nbytes` in ds4.c.
+    private static func tensorByteCount(type: UInt32, dimensions: [UInt64]) -> UInt64? {
+        let blockInfo: (elements: UInt64, bytes: UInt64)
+        switch type {
+        case 0: blockInfo = (1, 4)        // f32
+        case 1: blockInfo = (1, 2)        // f16
+        case 2: blockInfo = (32, 18)      // q4_0
+        case 3: blockInfo = (32, 20)      // q4_1
+        case 6: blockInfo = (32, 22)      // q5_0
+        case 7: blockInfo = (32, 24)      // q5_1
+        case 8: blockInfo = (32, 34)      // q8_0
+        case 9: blockInfo = (32, 40)      // q8_1
+        case 10: blockInfo = (256, 84)    // q2_k
+        case 11: blockInfo = (256, 110)   // q3_k
+        case 12: blockInfo = (256, 144)   // q4_k
+        case 13: blockInfo = (256, 176)   // q5_k
+        case 14: blockInfo = (256, 210)   // q6_k
+        case 15: blockInfo = (256, 292)   // q8_k
+        case 16: blockInfo = (256, 66)    // iq2_xxs
+        case 17: blockInfo = (256, 74)    // iq2_xs
+        case 18: blockInfo = (256, 98)    // iq3_xxs
+        case 19: blockInfo = (256, 110)   // iq1_s
+        case 20: blockInfo = (256, 50)    // iq4_nl
+        case 21: blockInfo = (256, 110)   // iq3_s
+        case 22: blockInfo = (256, 82)    // iq2_s
+        case 23: blockInfo = (256, 136)   // iq4_xs
+        case 24: blockInfo = (1, 1)       // i8
+        case 25: blockInfo = (1, 2)       // i16
+        case 26: blockInfo = (1, 4)       // i32
+        case 27: blockInfo = (1, 8)       // i64
+        case 28: blockInfo = (1, 8)       // f64
+        case 29: blockInfo = (256, 56)    // iq1_m
+        case 30: blockInfo = (1, 2)       // bf16
+        case 39: blockInfo = (32, 17)     // mxfp4
+        default: return nil
+        }
+        var elements: UInt64 = 1
+        for dimension in dimensions {
+            let (product, overflow) = elements.multipliedReportingOverflow(by: dimension)
+            guard !overflow else { return nil }
+            elements = product
+        }
+        guard elements > 0 else { return 0 }
+        let (sum, addOverflow) = elements.addingReportingOverflow(blockInfo.elements - 1)
+        guard !addOverflow else { return nil }
+        let blocks = sum / blockInfo.elements
+        let (bytes, mulOverflow) = blocks.multipliedReportingOverflow(by: blockInfo.bytes)
+        return mulOverflow ? nil : bytes
     }
 
     private static func alignedUp(_ value: UInt64, to alignment: UInt64) -> UInt64 {
@@ -1438,6 +1651,7 @@ private final class GGUFReader {
             "qwen4exp.ple.row_count", "qwen4exp.embedding_length_per_layer_input",
             "deepseek41.max_position_embeddings", "deepseek41.num_hidden_layers",
             "deepseek41.n_routed_experts", "deepseek41.hidden_size",
+            "mistral5.hybrid_layer_pattern", "mistral5.vision.projection_dim",
             "split.count", "split.no", "split.tensors.count", "general.alignment"
         ]
         if exact.contains(key) { return true }

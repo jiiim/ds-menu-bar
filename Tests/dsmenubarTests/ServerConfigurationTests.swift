@@ -807,4 +807,74 @@ final class ServerConfigurationTests: XCTestCase {
             )[.visionPath]?.contains("update ds4-server") == true
         )
     }
+
+    func testMistral5ConstraintsServerGateAndVisionValidation() {
+        let nano = DS4ModelProfile(
+            family: .mistral5Nano,
+            architecture: "mistral5",
+            contextLength: 262_144,
+            blockCount: 44,
+            expertCount: 512,
+            nextnPredictLayers: 1,
+            embeddingLength: 3_072,
+            mistral5MoELayerCount: 28,
+            hasBuiltInMistral5Vision: true
+        )
+        let olderServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: false
+        )
+        let externalOnlyServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: false
+        )
+        let currentServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: true
+        )
+
+        var config = ServerConfiguration.Config(
+            serverPath: "/opt/ds4/ds4-server",
+            modelPath: "/tmp/mistral5-nano.gguf"
+        )
+        config.powerPercent = 80
+        config.prefillChunk = 7_000
+        config.batchedSessions = 2
+        config.mtpMode = .embedded
+        config.visionEnabled = true
+        config.visionPath = ""
+
+        let olderErrors = config.validationErrors(modelProfile: nano, launchTarget: olderServer)
+        XCTAssertTrue(olderErrors[.serverPath]?.contains("does not support Mistral 5 Nano") == true)
+        XCTAssertNotNil(olderErrors[.powerPercent])
+        XCTAssertNotNil(olderErrors[.prefillChunk])
+        XCTAssertNotNil(olderErrors[.batchedSessions])
+
+        let currentErrors = config.validationErrors(modelProfile: nano, launchTarget: currentServer)
+        XCTAssertNil(currentErrors[.serverPath])
+        XCTAssertNil(currentErrors[.visionPath])
+
+        let externalErrors = config.validationErrors(modelProfile: nano, launchTarget: externalOnlyServer)
+        XCTAssertNotNil(externalErrors[.visionPath])
+
+        XCTAssertEqual(
+            config.integerConstraint(for: .prefillChunk, modelProfile: nano)?.maximum,
+            6_553
+        )
+        XCTAssertEqual(
+            config.numericTextConstraint(for: .ssdStreamingCacheExperts, modelProfile: nano)?.countMaximum,
+            UInt64(28 * 512)
+        )
+    }
 }

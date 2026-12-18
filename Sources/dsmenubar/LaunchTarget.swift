@@ -40,6 +40,12 @@ struct DS4LaunchTarget: Equatable, Sendable {
     /// to the original checkpoint's source revision instead of matching the
     /// language GGUF's `general.source.revision`.
     var serverPinsDeepSeek41VisionRevision: Bool = false
+    /// Whether an inspected `ds4-server` executable supports Mistral 5.
+    /// `nil` when no executable has been inspected.
+    var serverSupportsMistral5: Bool? = nil
+    /// ds4-server loads the vision encoder appended after the language model
+    /// in a Mistral 5 GGUF, so the model needs no `--vision` file.
+    var serverLoadsBuiltInMistral5Vision: Bool = false
 
     /// Nothing inspected: no M4 overrides, no Qwen SSD streaming, no Qwen
     /// n-gram preloading, and Qwen4-35B support unknown.
@@ -77,6 +83,8 @@ struct DS4LaunchTarget: Equatable, Sendable {
     /// vision GGUFs' `general.source.revision` and carry no such literal.
     static let deepSeek41PinnedVisionRevisionMarker =
         Data("\(DS4Checkpoint.deepSeek41OriginalVisionRevision)\u{0}".utf8)
+    static let mistral5Marker = Data("Mistral 5 Nano\u{0}".utf8)
+    static let mistral5BuiltInVisionMarker = Data("invalid built-in Mistral 5 vision encoder\u{0}".utf8)
 
     /// An unreadable executable reads as having none of these; the launch
     /// fails on it either way.
@@ -104,7 +112,9 @@ struct DS4LaunchTarget: Equatable, Sendable {
             serverSupportsQwen435B: data.range(of: qwen435BMarker) != nil,
             serverStreamsQwenBF16Experts: hasBuiltInVisionText,
             serverLoadsBuiltInQwenVision: hasBuiltInVisionText,
-            serverPinsDeepSeek41VisionRevision: data.range(of: deepSeek41PinnedVisionRevisionMarker) != nil
+            serverPinsDeepSeek41VisionRevision: data.range(of: deepSeek41PinnedVisionRevisionMarker) != nil,
+            serverSupportsMistral5: data.range(of: mistral5Marker) != nil,
+            serverLoadsBuiltInMistral5Vision: data.range(of: mistral5BuiltInVisionMarker) != nil
         )
     }
 }

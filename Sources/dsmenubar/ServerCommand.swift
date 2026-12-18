@@ -40,7 +40,8 @@ enum DS4ServerCommand {
         switch modelProfile.family {
         case .qwen38, .qwen435B, .unknown, .supportModel:
             return managedQwenEnvironmentKeys
-        case .deepSeek, .deepSeek41, .glm52, .glm53Full, .glm53Flash, .glm5Full:
+        case .deepSeek, .deepSeek41, .glm52, .glm53Full, .glm53Flash, .glm5Full,
+             .mistral5Nano, .mistral5Flash, .mistral5:
             return []
         }
     }
