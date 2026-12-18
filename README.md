@@ -18,7 +18,7 @@ running. It does not manage remote, distributed, Linux, CUDA, or ROCm servers.
 It does not download, build, bundle, or update `ds4-server` or model files.
 
 <p align="center">
-  <img src="docs/images/menu-bar-menu.png" width="404" alt="DS Menu Bar menu showing generation speed, the server's listening address, server status, last activity, the active model, and the Keep Awake While Server Runs control">
+  <img src="docs/images/menu-bar-menu.png" width="384" alt="DS Menu Bar menu showing generation speed, the server's listening address, server status, last activity, the active model, and the Keep Awake While Server Runs control">
 </p>
 
 ## Built for user-managed setups
@@ -237,10 +237,10 @@ Starting the server by hand clears that, as does a later failure after a
 longer healthy run. The same **General** toggle turns this off, and the report
 says so when it is off.
 
-The Model pane for a detected Qwen3.8 Flash Next model:
+The Model pane for a detected Mistral 5 Nano model:
 
 <p align="center">
-  <img src="docs/images/model-settings.png" width="674" alt="Model settings showing detected Qwen3.8 Flash Next details">
+  <img src="docs/images/model-settings.png" width="668" alt="Model settings showing detected Mistral 5 Nano details">
 </p>
 
 ## Logs and request traces
