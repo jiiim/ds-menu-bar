@@ -30,20 +30,25 @@ func renderPNG(pixels: Int) -> Data {
         ending: NSColor(calibratedRed: 0.46, green: 0.32, blue: 0.80, alpha: 1))!
         .draw(in: NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius), angle: 90)
 
-    // Center the glyph optically: draw by glyph bounds (capHeight-ish), not by
-    // line-height metrics, which include leading and sit the star too low.
-    let glyph = "\u{2726}" as NSString  // ✦ BLACK FOUR POINTED STAR
+    // Place the star in the upper-right at 2/3 of the original 0.62× scale,
+    // keeping the original ~14.7% margin from both the top and right edges of
+    // the icon rect.
+    let glyph = "\u{2726}"  // ✦ BLACK FOUR POINTED STAR
+    let font = NSFont.systemFont(ofSize: rect.height * 0.62 * (2.0 / 3.0), weight: .semibold)
     let attrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: rect.height * 0.62, weight: .semibold),
+        .font: font,
         .foregroundColor: NSColor.white,
     ]
-    let attributed = NSAttributedString(string: glyph as String, attributes: attrs)
+    let attributed = NSAttributedString(string: glyph, attributes: attrs)
+    let cgContext = NSGraphicsContext.current!.cgContext
+    cgContext.textPosition = .zero
     let line = CTLineCreateWithAttributedString(attributed)
-    let bounds = CTLineGetImageBounds(line, NSGraphicsContext.current!.cgContext)
-    let origin = NSPoint(
-        x: rect.midX - bounds.midX,
-        y: rect.midY - bounds.midY)
-    glyph.draw(at: origin, withAttributes: attrs)
+    let bounds = CTLineGetImageBounds(line, cgContext)
+    let margin = rect.height * 0.147163
+    cgContext.textPosition = CGPoint(
+        x: rect.maxX - margin - bounds.maxX,
+        y: rect.maxY - margin - bounds.maxY)
+    CTLineDraw(line, cgContext)
 
     return rep.representation(using: .png, properties: [:])!
 }
