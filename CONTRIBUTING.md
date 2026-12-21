@@ -1,74 +1,38 @@
 # Contributing to DS Menu Bar
 
-Thanks for your interest. This is a small, single-maintainer project, and what
-follows is simply what makes a pull request mergeable without a round trip.
+Thank you for your interest in contributing to DS Menu Bar.
 
-DS Menu Bar is MIT licensed and will stay MIT. There is no CLA and no sign-off
-to add: opening a pull request is taken as offering your contribution under
-that license.
+Please report bugs or suggest improvements by opening a GitHub Issue.
 
-## Before opening a pull request
+Pull requests are not accepted.
 
-All of these must pass, and CI runs them too:
+## Bug reports: *use GitHub Issues*
 
-```sh
-swift test
-reuse lint
-./scripts/check-copyright.sh
-./scripts/check-commit-attribution.sh main..HEAD
-```
+Please file a bug report as a GitHub Issue. Before filing, search existing Issues to avoid duplicates.
 
-The last two enforce the rules below, so you can see a problem before review
-rather than after. Keep your branch rebased on `main` rather than merging
-`main` into it.
+A useful bug report includes:
 
-## Commits
+- macOS version
+- DS Menu Bar version, shown in the About window
+- The DwarfStar commit used to build the `ds4-server` executable you ran, if known
+- Model GGUF file name
+- Steps to reproduce
+- Expected behavior
+- Actual behavior
+- How often this happens, for example: always, sometimes, or only after restart
+- Relevant log output from the affected session, including the complete launch header from the `=== dsmenubar launch` line through the `---` separator
 
-- Conventional Commits: `type(scope): imperative summary`, scope optional
-- Subject 72 characters or less, no trailing period
-- Wrap the body at 72 characters
-- Explain why, not what — the diff already says what
+You can open the log from the menu or from Settings > Diagnostics. The log records full file paths, so please check it for details you do not want to post before posting it.
 
-### No AI or agent attribution
+## Feature requests: *use GitHub Issues*
 
-A commit must not attribute any part of itself to an AI tool, model, or
-vendor, whether in the subject, the body, or a trailer. CI rejects
-`Co-authored-by:`, `Assisted-by:`, `Generated-by:`, `Written-by:`,
-`Created-by:`, the phrase "Generated with", and the 🤖 emoji that assistants
-add to generated messages.
+Please open a GitHub Issue describing the problem you are trying to solve.
 
-Using an assistant to write code is fine and needs no disclosure. The commit
-record names the people accountable for a change, and a tool is not one of
-them.
+A useful feature request includes:
 
-A pull request whose commits carry such a line cannot be merged as it stands,
-and the line cannot be removed for you without rewriting your commit. Drop it
-with `git commit --amend` or an interactive rebase, then force-push to your
-branch — the pull request updates in place.
+- What you are trying to do
+- What is currently in the way
+- How often you encounter the problem
+- Any workaround you currently use
 
-## New files
-
-Every file needs licensing information. Source files carry the header
-verbatim:
-
-```swift
-// SPDX-FileCopyrightText: Copyright James Martin and DS Menu Bar contributors
-// SPDX-License-Identifier: MIT
-```
-
-Use the same two lines with `#` comments in shell scripts and YAML. A file
-that cannot carry comments goes in the `path` list in `REUSE.toml` instead.
-
-Copy that notice unchanged; do not substitute your own name. The tree uses one
-notice throughout so that no file reads as an exception, and the About window
-credits contributors by linking to the contributors graph, which stays current
-without anyone editing a file to claim it.
-
-## How pull requests are merged
-
-Rebase merge. Your commits keep you as author, the maintainer is recorded as
-committer, and `main` stays linear.
-
-If this is your first contribution, CI will not start until the maintainer
-approves the workflow run. That is a GitHub default for pull requests from
-forks, not a comment on your patch.
+The ultimate shape of any fix is up to the maintainer.
