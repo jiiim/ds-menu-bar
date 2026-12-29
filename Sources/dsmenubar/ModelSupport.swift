@@ -247,8 +247,9 @@ struct DS4ModelProfile: Equatable {
     func supportsQwenNGramsInRAM(on target: DS4LaunchTarget) -> Bool {
         isQwen && hasNativeQwenNGrams != false && target.serverSupportsQwenNGramsInRAM
     }
-    /// A warning when the selected Qwen model (or its preloaded BF16 n-gram
-    /// table) cannot fit comfortably resident in this Mac's unified memory.
+    /// A warning when the selected model (or a Qwen model's preloaded BF16
+    /// n-gram table) cannot fit comfortably resident in this Mac's unified
+    /// memory.
     func residentMemoryWarning(
         ssdStreamingEnabled: Bool,
         qwenNGramsInRAM: Bool = false,
