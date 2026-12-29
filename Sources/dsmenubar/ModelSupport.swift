@@ -89,6 +89,9 @@ struct DS4ModelProfile: Equatable {
     var usesTrellisExperts: Bool
     /// Total file size in bytes when read from an inspected GGUF.
     var modelFileSizeBytes: UInt64?
+    /// Bytes of the file that ds4 reads from disk and never holds in memory:
+    /// the DeepSeek V4.1 Engram tables.
+    var diskOnlyByteCount: UInt64
 
     init(
         family: DS4ModelFamily,
@@ -113,7 +116,8 @@ struct DS4ModelProfile: Equatable {
         mistral5MoELayerCount: Int? = nil,
         hasBuiltInMistral5Vision: Bool = false,
         usesTrellisExperts: Bool = false,
-        modelFileSizeBytes: UInt64? = nil
+        modelFileSizeBytes: UInt64? = nil,
+        diskOnlyByteCount: UInt64 = 0
     ) {
         self.family = family
         self.architecture = architecture
@@ -138,6 +142,7 @@ struct DS4ModelProfile: Equatable {
         self.hasBuiltInMistral5Vision = hasBuiltInMistral5Vision
         self.usesTrellisExperts = usesTrellisExperts
         self.modelFileSizeBytes = modelFileSizeBytes
+        self.diskOnlyByteCount = diskOnlyByteCount
     }
 
     var displayName: String {
@@ -325,20 +330,21 @@ struct DS4ModelProfile: Equatable {
             }
             return nil
 
-        case .mistral5Nano, .mistral5Flash:
+        case .deepSeek41, .mistral5Nano, .mistral5Flash:
             guard !streaming else { return nil }
-            let isFlash = family == .mistral5Flash
+            let isNano = family == .mistral5Nano
+            let fallbackWeightsGiB: UInt64 = family == .deepSeek41 ? 152 : isNano ? 55 : 147
             guard let weightsGiB = residentWeightPressureGiB(
                 memoryGiB: memoryGiB,
-                fallbackWeightsGiB: isFlash ? 147 : 55,
-                headroomGiB: isFlash ? 24 : 16
+                fallbackWeightsGiB: fallbackWeightsGiB,
+                headroomGiB: isNano ? 16 : 24
             ) else { return nil }
             let consequence = memoryGiB <= weightsGiB
                 ? "too much for this Mac's memory once context is added"
                 : "leaving little room for context on this Mac"
-            let action = isFlash
-                ? "Turn on SSD streaming on the Performance pane."
-                : "Turn on SSD streaming on the Performance pane, or choose a smaller quantization."
+            let action = isNano
+                ? "Turn on SSD streaming on the Performance pane, or choose a smaller quantization."
+                : "Turn on SSD streaming on the Performance pane."
             return "\(displayName) needs about \(weightsGiB) GiB for its weights alone, \(consequence). \(action)"
 
         default:
@@ -347,15 +353,16 @@ struct DS4ModelProfile: Equatable {
     }
 
     /// Rounded weight footprint in GiB when resident weights do not leave
-    /// `headroomGiB` free in `memoryGiB`. Returns nil when no file size (or
-    /// fallback) is available or the weights fit within the headroom.
+    /// `headroomGiB` free in `memoryGiB`. The footprint is the file size less
+    /// its disk-only tables. Returns nil when no file size (or fallback) is
+    /// available or the weights fit within the headroom.
     func residentWeightPressureGiB(
         memoryGiB: UInt64,
         fallbackWeightsGiB: UInt64? = nil,
         headroomGiB: UInt64
     ) -> UInt64? {
         let bytesGiB = modelFileSizeBytes.map {
-            ($0 + 536_870_912) / (1_024 * 1_024 * 1_024)
+            ($0 - min($0, diskOnlyByteCount) + 536_870_912) / (1_024 * 1_024 * 1_024)
         }
         guard let weightsGiB = bytesGiB ?? fallbackWeightsGiB,
               weightsGiB > 0,
@@ -667,6 +674,12 @@ struct DS4TuningProfile: Codable, Equatable {
             if family != .glm52 { profile.mixedPrefillQuantum = 1_024 }
         case .glm53Flash:
             profile.mixedPrefillQuantum = 1_024
+        case .deepSeek41:
+            // The smallest V4.1 Flash GGUFs hold 152 GiB of resident weights,
+            // and ds4 streams them only when asked to.
+            if memoryGiB < 176 {
+                profile.ssdStreamingEnabled = true
+            }
         case .mistral5Flash:
             // Even the smallest Mistral 5 Flash GGUF (~134 GiB) exceeds 128 GB Macs.
             if memoryGiB < 192 {
@@ -686,7 +699,7 @@ struct DS4TuningProfile: Codable, Equatable {
             for: modelProfile.family,
             physicalMemoryBytes: physicalMemoryBytes
         )
-        if modelProfile.family == .mistral5Flash,
+        if modelProfile.family == .mistral5Flash || modelProfile.family == .deepSeek41,
            modelProfile.residentWeightPressureGiB(
                memoryGiB: physicalMemoryBytes / (1_024 * 1_024 * 1_024),
                headroomGiB: 24
@@ -1246,6 +1259,7 @@ private final class GGUFReader {
         profile.hasVisualRouterBiases = profile.family == .deepSeek41 &&
             profile.blockCount.map { snapshot.visualRouterLayers.isSuperset(of: 0..<$0) } == true
         profile.modelFileSizeBytes = snapshot.fileSize
+        profile.diskOnlyByteCount = snapshot.engramByteCount
         profile.usesTrellisExperts = snapshot.usesTrellisTensors
         if profile.isMistral5 {
             if let pattern = snapshot.strings["mistral5.hybrid_layer_pattern"] {
@@ -1423,6 +1437,7 @@ private final class GGUFReader {
         var hasBuiltInMistral5Vision = false
         var usesTrellisTensors = false
         var fileSize: UInt64 = 0
+        var engramByteCount: UInt64 = 0
 
         func string(_ key: String) -> String? {
             strings[key] ?? integers[key].map(String.init)
@@ -1506,6 +1521,11 @@ private final class GGUFReader {
             let tensorOffset = try readUInt64()
             if DS4ModelProfile.trellisTensorTypes.contains(tensorType) {
                 snapshot.usesTrellisTensors = true
+            }
+            if name.hasPrefix("blk."), name.hasSuffix(".engram_embd.weight"),
+               let bytes = Self.tensorByteCount(type: tensorType, dimensions: dimensions),
+               case let (total, false) = snapshot.engramByteCount.addingReportingOverflow(bytes) {
+                snapshot.engramByteCount = total
             }
             if name == "per_layer_token_embd.weight" {
                 snapshot.qwenNGramDimensions = dimensions

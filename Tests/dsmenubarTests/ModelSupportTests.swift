@@ -2417,6 +2417,64 @@ final class ModelSupportTests: XCTestCase {
         XCTAssertTrue(ds41TQ2.usesTrellisExperts)
     }
 
+    func testDeepSeek41EngramTablesDoNotCountAsResidentWeights() throws {
+        let url = temporaryURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try makeGGUF(
+            architecture: "deepseek41",
+            tensorDimensions: [
+                "blk.1.engram_embd.weight": [264, 1_000],
+                "blk.14.engram_embd.weight": [264, 2_000],
+                "blk.0.ffn_down_exps.weight": [256, 2]
+            ],
+            tensorTypes: [
+                "blk.1.engram_embd.weight": 24,
+                "blk.14.engram_embd.weight": 24,
+                "blk.0.ffn_down_exps.weight": 129
+            ]
+        ).write(to: url)
+        XCTAssertEqual(try GGUFModelInspector.profile(at: url.path).diskOnlyByteCount, 264 * 3_000)
+    }
+
+    func testDeepSeek41StreamsFromSSDWhenWeightsDoNotFit() {
+        let gib: UInt64 = 1_024 * 1_024 * 1_024
+        // The released TQ2 file: 341 GiB, of which 189 GiB are Engram tables.
+        let twoBit = DS4ModelProfile(
+            family: .deepSeek41,
+            architecture: "deepseek41",
+            modelFileSizeBytes: 341 * gib,
+            diskOnlyByteCount: 189 * gib
+        )
+        let mxfp4 = DS4ModelProfile(
+            family: .deepSeek41,
+            architecture: "deepseek41",
+            modelFileSizeBytes: 467 * gib,
+            diskOnlyByteCount: 189 * gib
+        )
+        func streams(_ model: DS4ModelProfile, _ memoryGiB: UInt64) -> Bool {
+            DS4TuningProfile.defaults(for: model, physicalMemoryBytes: memoryGiB * gib).ssdStreamingEnabled
+        }
+        XCTAssertTrue(streams(twoBit, 128))
+        XCTAssertFalse(streams(twoBit, 256))
+        XCTAssertTrue(streams(mxfp4, 256))
+        XCTAssertFalse(streams(mxfp4, 512))
+
+        func warning(_ streaming: Bool, _ memoryGiB: UInt64) -> String? {
+            twoBit.residentMemoryWarning(
+                ssdStreamingEnabled: streaming,
+                target: .unknown,
+                physicalMemoryBytes: memoryGiB * gib
+            )
+        }
+        XCTAssertEqual(
+            warning(false, 128),
+            "DeepSeek V4.1 Flash needs about 152 GiB for its weights alone, too much for " +
+                "this Mac's memory once context is added. Turn on SSD streaming on the Performance pane."
+        )
+        XCTAssertNil(warning(true, 128))
+        XCTAssertNil(warning(false, 256))
+    }
+
     private func inspect(architecture: String) throws -> DS4ModelProfile {
         let url = temporaryURL()
         try makeGGUF(architecture: architecture).write(to: url)

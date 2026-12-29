@@ -690,6 +690,8 @@ final class ServerCommandTests: XCTestCase {
         XCTAssertEqual(config.ctxSize, DS4TuningProfile.defaults(for: model).ctxSize)
         config.prefillChunk = 2_048
         config.mtpMode = .embedded
+        // The default depends on the host Mac's memory.
+        config.ssdStreamingEnabled = false
         config.visionEnabled = true
         config.visionPath = "/tmp/v41-vision.gguf"
         let vision = DS4VisionProfile(
