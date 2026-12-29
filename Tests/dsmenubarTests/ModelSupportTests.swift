@@ -2243,6 +2243,7 @@ final class ModelSupportTests: XCTestCase {
         XCTAssertTrue(nano.alwaysUsesExactMTPSampling)
         XCTAssertTrue(nano.supportsVision)
         XCTAssertTrue(nano.hasBuiltInMistral5Vision)
+        XCTAssertFalse(nano.usesTrellisExperts)
         XCTAssertTrue(nano.fillsSSDExpertCacheOnDemand)
         XCTAssertTrue(nano.supportsManualPrefill)
         XCTAssertTrue(nano.requiresFullPower)
@@ -2286,6 +2287,7 @@ final class ModelSupportTests: XCTestCase {
         XCTAssertEqual(flash.displayName, "Mistral 5 Flash")
         XCTAssertEqual(flash.mistral5MoELayerCount, 2)
         XCTAssertFalse(flash.hasBuiltInMistral5Vision)
+        XCTAssertFalse(flash.usesTrellisExperts)
         XCTAssertFalse(flash.usesBuiltInVision(on: builtInServer))
 
         // Generic/Mini Mistral 5 shape.
@@ -2341,6 +2343,78 @@ final class ModelSupportTests: XCTestCase {
             target: builtInServer,
             physicalMemoryBytes: 128 * gib
         ))
+    }
+
+    func testTrellisMistral5BuiltInVisionAndDeepSeek41Detection() throws {
+        let mistralURL = temporaryURL()
+        let deepSeekURL = temporaryURL()
+        defer {
+            for url in [mistralURL, deepSeekURL] {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        // TQ2 (type 128): 2 blocks * 66 bytes = 132 bytes.
+        // TQ2_5 (type 129): 1024 blocks * 84 bytes = 86,016 bytes (crosses 64 KiB boundary).
+        var mistralData = makeGGUF(
+            architecture: "mistral5",
+            stringMetadata: ["mistral5.hybrid_layer_pattern": "ME"],
+            uint32Metadata: [
+                "mistral5.embedding_length": 3_072,
+                "mistral5.block_count": 44,
+                "mistral5.expert_count": 512,
+                "mistral5.context_length": 262_144,
+                "mistral5.nextn_predict_layers": 1,
+                "general.alignment": 32
+            ],
+            tensorDimensions: [
+                "blk.0.ffn_up_exps.weight": [256, 2],
+                "blk.0.ffn_down_exps.weight": [256, 1_024]
+            ],
+            tensorTypes: [
+                "blk.0.ffn_up_exps.weight": 128,
+                "blk.0.ffn_down_exps.weight": 129
+            ]
+        )
+        let dataStart = (mistralData.count + 31) / 32 * 32
+        let payloadEnd = dataStart + 86_016
+        let visionOffset = (payloadEnd + 65_535) / 65_536 * 65_536
+        mistralData.append(Data(count: visionOffset - mistralData.count))
+        mistralData.append(makeGGUF(
+            architecture: "mistral5-vision",
+            uint32Metadata: ["mistral5.vision.projection_dim": 3_072]
+        ))
+        try mistralData.write(to: mistralURL)
+
+        let builtInServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: true,
+            serverSupportsTrellis: true
+        )
+        let nanoTQ2 = try GGUFModelInspector.profile(at: mistralURL.path)
+        XCTAssertEqual(nanoTQ2.family, .mistral5Nano)
+        XCTAssertTrue(nanoTQ2.hasBuiltInMistral5Vision)
+        XCTAssertTrue(nanoTQ2.usesTrellisExperts)
+        XCTAssertTrue(nanoTQ2.usesBuiltInVision(on: builtInServer))
+
+        try makeGGUF(
+            architecture: "deepseek41",
+            tensorDimensions: [
+                "blk.0.ffn_gate_exps.weight": [256, 2],
+                "blk.0.ffn_down_exps.weight": [256, 2]
+            ],
+            tensorTypes: [
+                "blk.0.ffn_gate_exps.weight": 128,
+                "blk.0.ffn_down_exps.weight": 129
+            ]
+        ).write(to: deepSeekURL)
+        let ds41TQ2 = try GGUFModelInspector.profile(at: deepSeekURL.path)
+        XCTAssertEqual(ds41TQ2.family, .deepSeek41)
+        XCTAssertTrue(ds41TQ2.usesTrellisExperts)
     }
 
     private func inspect(architecture: String) throws -> DS4ModelProfile {

@@ -46,6 +46,10 @@ struct DS4LaunchTarget: Equatable, Sendable {
     /// ds4-server loads the vision encoder appended after the language model
     /// in a Mistral 5 GGUF, so the model needs no `--vision` file.
     var serverLoadsBuiltInMistral5Vision: Bool = false
+    /// Whether an inspected `ds4-server` executable supports two-bit trellis
+    /// (`TQ2` / `TQ2_5`) routed experts. `nil` when no executable has been
+    /// inspected.
+    var serverSupportsTrellis: Bool? = nil
 
     /// Nothing inspected: no M4 overrides, no Qwen SSD streaming, no Qwen
     /// n-gram preloading, and Qwen4-35B support unknown.
@@ -85,6 +89,7 @@ struct DS4LaunchTarget: Equatable, Sendable {
         Data("\(DS4Checkpoint.deepSeek41OriginalVisionRevision)\u{0}".utf8)
     static let mistral5Marker = Data("Mistral 5 Nano\u{0}".utf8)
     static let mistral5BuiltInVisionMarker = Data("invalid built-in Mistral 5 vision encoder\u{0}".utf8)
+    static let trellisMarker = Data("expected TQ2 gate/up with TQ2_5 down\u{0}".utf8)
 
     /// An unreadable executable reads as having none of these; the launch
     /// fails on it either way.
@@ -114,7 +119,8 @@ struct DS4LaunchTarget: Equatable, Sendable {
             serverLoadsBuiltInQwenVision: hasBuiltInVisionText,
             serverPinsDeepSeek41VisionRevision: data.range(of: deepSeek41PinnedVisionRevisionMarker) != nil,
             serverSupportsMistral5: data.range(of: mistral5Marker) != nil,
-            serverLoadsBuiltInMistral5Vision: data.range(of: mistral5BuiltInVisionMarker) != nil
+            serverLoadsBuiltInMistral5Vision: data.range(of: mistral5BuiltInVisionMarker) != nil,
+            serverSupportsTrellis: data.range(of: trellisMarker) != nil
         )
     }
 }

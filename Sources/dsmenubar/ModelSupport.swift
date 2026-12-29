@@ -84,6 +84,9 @@ struct DS4ModelProfile: Equatable {
     /// True when a Mistral 5 GGUF carries its BF16 vision encoder on a 64 KiB
     /// boundary after the language model tensors.
     var hasBuiltInMistral5Vision: Bool
+    /// True when an inspected GGUF uses DwarfStar's private two-bit trellis
+    /// (`TQ2` / `TQ2_5`) tensor types, which older ds4-server builds reject.
+    var usesTrellisExperts: Bool
     /// Total file size in bytes when read from an inspected GGUF.
     var modelFileSizeBytes: UInt64?
 
@@ -109,6 +112,7 @@ struct DS4ModelProfile: Equatable {
         sourceRevision: String? = nil,
         mistral5MoELayerCount: Int? = nil,
         hasBuiltInMistral5Vision: Bool = false,
+        usesTrellisExperts: Bool = false,
         modelFileSizeBytes: UInt64? = nil
     ) {
         self.family = family
@@ -132,6 +136,7 @@ struct DS4ModelProfile: Equatable {
         self.sourceRevision = sourceRevision
         self.mistral5MoELayerCount = mistral5MoELayerCount
         self.hasBuiltInMistral5Vision = hasBuiltInMistral5Vision
+        self.usesTrellisExperts = usesTrellisExperts
         self.modelFileSizeBytes = modelFileSizeBytes
     }
 
@@ -490,6 +495,7 @@ struct DS4ModelProfile: Equatable {
 
     static let unknown = Self(family: .unknown, architecture: nil)
     static let bf16TensorType: UInt32 = 30
+    static let trellisTensorTypes: Set<UInt32> = [128, 129]
     static let qwen435BEmbeddingLength = 2_048
     static let mistral5NanoEmbeddingLength = 3_072
     static let mistral5FlashEmbeddingLength = 5_632
@@ -1240,6 +1246,7 @@ private final class GGUFReader {
         profile.hasVisualRouterBiases = profile.family == .deepSeek41 &&
             profile.blockCount.map { snapshot.visualRouterLayers.isSuperset(of: 0..<$0) } == true
         profile.modelFileSizeBytes = snapshot.fileSize
+        profile.usesTrellisExperts = snapshot.usesTrellisTensors
         if profile.isMistral5 {
             if let pattern = snapshot.strings["mistral5.hybrid_layer_pattern"] {
                 profile.mistral5MoELayerCount = Self.mistral5MoELayerCount(from: pattern)
@@ -1414,6 +1421,7 @@ private final class GGUFReader {
         /// Nil without a BF16 n-gram tensor.
         var qwenNGramAlignedEnd: UInt64?
         var hasBuiltInMistral5Vision = false
+        var usesTrellisTensors = false
         var fileSize: UInt64 = 0
 
         func string(_ key: String) -> String? {
@@ -1496,6 +1504,9 @@ private final class GGUFReader {
             for _ in 0..<dimensionCount { dimensions.append(try readUInt64()) }
             let tensorType = try readUInt32()
             let tensorOffset = try readUInt64()
+            if DS4ModelProfile.trellisTensorTypes.contains(tensorType) {
+                snapshot.usesTrellisTensors = true
+            }
             if name == "per_layer_token_embd.weight" {
                 snapshot.qwenNGramDimensions = dimensions
                 snapshot.qwenNGramType = tensorType
@@ -1610,6 +1621,8 @@ private final class GGUFReader {
         case 29: blockInfo = (256, 56)    // iq1_m
         case 30: blockInfo = (1, 2)       // bf16
         case 39: blockInfo = (32, 17)     // mxfp4
+        case 128: blockInfo = (256, 66)   // tq2
+        case 129: blockInfo = (256, 84)   // tq2_5
         default: return nil
         }
         var elements: UInt64 = 1

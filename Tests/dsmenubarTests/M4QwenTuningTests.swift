@@ -21,7 +21,8 @@ final class M4QwenTuningTests: XCTestCase {
         streamsQwenBF16: Bool = false,
         builtInVision: Bool = false,
         mistral5: Bool? = nil,
-        builtInMistral5Vision: Bool = false
+        builtInMistral5Vision: Bool = false,
+        trellis: Bool? = nil
     ) -> DS4LaunchTarget {
         DS4LaunchTarget(
             gpuIsM4: gpuIsM4,
@@ -33,7 +34,8 @@ final class M4QwenTuningTests: XCTestCase {
             serverStreamsQwenBF16Experts: streamsQwenBF16,
             serverLoadsBuiltInQwenVision: builtInVision,
             serverSupportsMistral5: mistral5,
-            serverLoadsBuiltInMistral5Vision: builtInMistral5Vision
+            serverLoadsBuiltInMistral5Vision: builtInMistral5Vision,
+            serverSupportsTrellis: trellis
         )
     }
 
@@ -238,7 +240,7 @@ final class M4QwenTuningTests: XCTestCase {
         let stock = try write("stock", [Data("Apple M4 Max\0".utf8)])
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: stock, gpuIsM4: true),
-            target(qwen435B: false, mistral5: false)
+            target(qwen435B: false, mistral5: false, trellis: false)
         )
 
         let legacy = try write("legacy", DS4LaunchTarget.legacyM4QwenKernelMarkers + [
@@ -248,7 +250,7 @@ final class M4QwenTuningTests: XCTestCase {
         ])
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: legacy, gpuIsM4: true),
-            target(legacyKernels: true, streamsQwen: true, ngramsInRAM: true, qwen435B: true, mistral5: false)
+            target(legacyKernels: true, streamsQwen: true, ngramsInRAM: true, qwen435B: true, mistral5: false, trellis: false)
         )
 
         // A rename of the others must not make the build read as older.
@@ -285,11 +287,23 @@ final class M4QwenTuningTests: XCTestCase {
         let currentMistralTarget = DS4LaunchTarget.inspecting(serverPath: mistral5Current)
         XCTAssertEqual(currentMistralTarget.serverSupportsMistral5, true)
         XCTAssertTrue(currentMistralTarget.serverLoadsBuiltInMistral5Vision)
+        XCTAssertEqual(currentMistralTarget.serverSupportsTrellis, false)
+
+        let trellisServer = try write("mistral5-trellis", [
+            DS4LaunchTarget.mistral5Marker,
+            DS4LaunchTarget.mistral5BuiltInVisionMarker,
+            DS4LaunchTarget.trellisMarker
+        ])
+        let trellisTarget = DS4LaunchTarget.inspecting(serverPath: trellisServer)
+        XCTAssertEqual(trellisTarget.serverSupportsMistral5, true)
+        XCTAssertTrue(trellisTarget.serverLoadsBuiltInMistral5Vision)
+        XCTAssertEqual(trellisTarget.serverSupportsTrellis, true)
 
         let missing = directory.appendingPathComponent("missing").path
         XCTAssertEqual(
             DS4LaunchTarget.inspecting(serverPath: missing, gpuIsM4: false),
             .unknown
         )
+        XCTAssertNil(DS4LaunchTarget.unknown.serverSupportsTrellis)
     }
 }

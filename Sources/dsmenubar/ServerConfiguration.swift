@@ -917,6 +917,11 @@ extension ServerConfiguration.Config {
            errors[.serverPath] == nil {
             errors[.serverPath] = "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
         }
+        if modelProfile.usesTrellisExperts,
+           launchTarget.serverSupportsTrellis == false,
+           errors[.serverPath] == nil {
+            errors[.serverPath] = "This ds4-server does not support TQ2 \(modelProfile.displayName) models; update ds4-server or choose another model"
+        }
         nonEmpty(host, field: .host, message: "Host cannot be empty")
         // No hostname or address literal contains whitespace, so a space is
         // always a typo — and an expensive one. ds4-server's bind fails on it,
