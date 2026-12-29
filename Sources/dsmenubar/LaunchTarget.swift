@@ -89,7 +89,30 @@ struct DS4LaunchTarget: Equatable, Sendable {
         Data("\(DS4Checkpoint.deepSeek41OriginalVisionRevision)\u{0}".utf8)
     static let mistral5Marker = Data("Mistral 5 Nano\u{0}".utf8)
     static let mistral5BuiltInVisionMarker = Data("invalid built-in Mistral 5 vision encoder\u{0}".utf8)
-    static let trellisMarker = Data("expected TQ2 gate/up with TQ2_5 down\u{0}".utf8)
+    /// Strings present in ds4-server builds that support two-bit trellis
+    /// (`TQ2` / `TQ2_5`) routed experts: the `gguf_types` name for type 129
+    /// and the trellis pair-validation diagnostic. Matching either keeps
+    /// detection resilient to future error-message rewording.
+    static let trellisMarkers = [
+        Data("tq2_5\u{0}".utf8),
+        Data("expected TQ2 gate/up with TQ2_5 down\u{0}".utf8),
+    ]
+
+    /// Returns a validation error when an inspected ds4-server executable is
+    /// known not to support `modelProfile`, or `nil` when compatible or when
+    /// no executable was inspected.
+    func compatibilityError(for modelProfile: DS4ModelProfile) -> String? {
+        if modelProfile.family == .qwen435B, serverSupportsQwen435B == false {
+            return "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
+        }
+        if modelProfile.isMistral5, serverSupportsMistral5 == false {
+            return "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
+        }
+        if modelProfile.usesTrellisExperts, serverSupportsTrellis == false {
+            return "This ds4-server does not support TQ2 \(modelProfile.displayName) models; update ds4-server or choose another model"
+        }
+        return nil
+    }
 
     /// An unreadable executable reads as having none of these; the launch
     /// fails on it either way.
@@ -120,7 +143,7 @@ struct DS4LaunchTarget: Equatable, Sendable {
             serverPinsDeepSeek41VisionRevision: data.range(of: deepSeek41PinnedVisionRevisionMarker) != nil,
             serverSupportsMistral5: data.range(of: mistral5Marker) != nil,
             serverLoadsBuiltInMistral5Vision: data.range(of: mistral5BuiltInVisionMarker) != nil,
-            serverSupportsTrellis: data.range(of: trellisMarker) != nil
+            serverSupportsTrellis: trellisMarkers.contains { data.range(of: $0) != nil }
         )
     }
 }

@@ -959,4 +959,152 @@ final class ServerConfigurationTests: XCTestCase {
             launchTarget: trellisServer
         )[.serverPath])
     }
+
+    func testInitialSetupDisplayedServerErrorMatchesCompatibilityChecks() {
+        let qwen435B = DS4ModelProfile(
+            family: .qwen435B,
+            architecture: "qwen4exp",
+            contextLength: 262_144
+        )
+        let nanoTQ2 = DS4ModelProfile(
+            family: .mistral5Nano,
+            architecture: "mistral5",
+            contextLength: 262_144,
+            usesTrellisExperts: true
+        )
+        let ds41TQ2 = DS4ModelProfile(
+            family: .deepSeek41,
+            architecture: "deepseek41",
+            contextLength: 1_048_576,
+            usesTrellisExperts: true
+        )
+        let noQwenServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsQwen435B: false,
+            serverSupportsMistral5: true,
+            serverSupportsTrellis: false
+        )
+        let mistralWithoutTrellis = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: true,
+            serverSupportsTrellis: false
+        )
+        let olderWithoutMistral = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: false,
+            serverSupportsTrellis: false
+        )
+        let trellisServer = DS4LaunchTarget(
+            gpuIsM4: false,
+            serverHasM4QwenDefaults: false,
+            serverHasLegacyM4QwenKernels: false,
+            serverStreamsQwenExperts: true,
+            serverSupportsMistral5: true,
+            serverLoadsBuiltInMistral5Vision: true,
+            serverSupportsTrellis: true
+        )
+
+        XCTAssertEqual(
+            InitialSetupView.displayedServerError(
+                serverError: "Choose an executable ds4-server file.",
+                modelProfile: nanoTQ2,
+                launchTarget: mistralWithoutTrellis
+            ),
+            "Choose an executable ds4-server file."
+        )
+        XCTAssertNil(
+            InitialSetupView.displayedServerError(
+                serverError: nil,
+                modelProfile: nil,
+                launchTarget: olderWithoutMistral
+            )
+        )
+
+        let qwenConfig = ServerConfiguration.Config(
+            serverPath: "/opt/ds4/ds4-server",
+            modelPath: "/tmp/qwen4-35b.gguf"
+        )
+        let qwenError = InitialSetupView.displayedServerError(
+            serverError: nil,
+            modelProfile: qwen435B,
+            launchTarget: noQwenServer
+        )
+        XCTAssertEqual(
+            qwenError,
+            qwenConfig.validationErrors(modelProfile: qwen435B, launchTarget: noQwenServer)[.serverPath]
+        )
+        XCTAssertTrue(qwenError?.contains("does not support") == true)
+
+        let nanoConfig = ServerConfiguration.Config(
+            serverPath: "/opt/ds4/ds4-server",
+            modelPath: "/tmp/mistral5-nano-tq2.gguf"
+        )
+        let nanoTrellisError = InitialSetupView.displayedServerError(
+            serverError: nil,
+            modelProfile: nanoTQ2,
+            launchTarget: mistralWithoutTrellis
+        )
+        XCTAssertEqual(
+            nanoTrellisError,
+            nanoConfig.validationErrors(modelProfile: nanoTQ2, launchTarget: mistralWithoutTrellis)[.serverPath]
+        )
+        XCTAssertTrue(nanoTrellisError?.contains("TQ2 Mistral 5 Nano") == true)
+
+        let nanoMistralError = InitialSetupView.displayedServerError(
+            serverError: nil,
+            modelProfile: nanoTQ2,
+            launchTarget: olderWithoutMistral
+        )
+        XCTAssertEqual(
+            nanoMistralError,
+            nanoConfig.validationErrors(modelProfile: nanoTQ2, launchTarget: olderWithoutMistral)[.serverPath]
+        )
+        XCTAssertTrue(nanoMistralError?.contains("does not support Mistral 5 Nano") == true)
+
+        let ds41Config = ServerConfiguration.Config(
+            serverPath: "/opt/ds4/ds4-server",
+            modelPath: "/tmp/ds41-tq2.gguf"
+        )
+        let ds41TrellisError = InitialSetupView.displayedServerError(
+            serverError: nil,
+            modelProfile: ds41TQ2,
+            launchTarget: mistralWithoutTrellis
+        )
+        XCTAssertEqual(
+            ds41TrellisError,
+            ds41Config.validationErrors(modelProfile: ds41TQ2, launchTarget: mistralWithoutTrellis)[.serverPath]
+        )
+        XCTAssertTrue(ds41TrellisError?.contains("TQ2 DeepSeek V4.1 Flash") == true)
+
+        XCTAssertNil(InitialSetupView.displayedServerError(
+            serverError: nil,
+            modelProfile: nanoTQ2,
+            launchTarget: trellisServer
+        ))
+        XCTAssertNil(InitialSetupView.displayedServerError(
+            serverError: nil,
+            modelProfile: nanoTQ2,
+            launchTarget: .unknown
+        ))
+        XCTAssertNil(InitialSetupView.displayedServerError(
+            serverError: nil,
+            modelProfile: ds41TQ2,
+            launchTarget: trellisServer
+        ))
+        XCTAssertNil(InitialSetupView.displayedServerError(
+            serverError: nil,
+            modelProfile: ds41TQ2,
+            launchTarget: .unknown
+        ))
+    }
 }

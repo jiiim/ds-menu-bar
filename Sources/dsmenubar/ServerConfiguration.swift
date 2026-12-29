@@ -907,20 +907,9 @@ extension ServerConfiguration.Config {
         } else if let splitError = modelProfile.splitModelError {
             errors[.modelPath] = splitError
         }
-        if modelProfile.family == .qwen435B,
-           launchTarget.serverSupportsQwen435B == false,
-           errors[.serverPath] == nil {
-            errors[.serverPath] = "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
-        }
-        if modelProfile.isMistral5,
-           launchTarget.serverSupportsMistral5 == false,
-           errors[.serverPath] == nil {
-            errors[.serverPath] = "This ds4-server does not support \(modelProfile.displayName); update ds4-server or choose another model"
-        }
-        if modelProfile.usesTrellisExperts,
-           launchTarget.serverSupportsTrellis == false,
-           errors[.serverPath] == nil {
-            errors[.serverPath] = "This ds4-server does not support TQ2 \(modelProfile.displayName) models; update ds4-server or choose another model"
+        if errors[.serverPath] == nil,
+           let compatibilityError = launchTarget.compatibilityError(for: modelProfile) {
+            errors[.serverPath] = compatibilityError
         }
         nonEmpty(host, field: .host, message: "Host cannot be empty")
         // No hostname or address literal contains whitespace, so a space is

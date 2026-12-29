@@ -291,13 +291,22 @@ final class M4QwenTuningTests: XCTestCase {
 
         let trellisServer = try write("mistral5-trellis", [
             DS4LaunchTarget.mistral5Marker,
-            DS4LaunchTarget.mistral5BuiltInVisionMarker,
-            DS4LaunchTarget.trellisMarker
-        ])
+            DS4LaunchTarget.mistral5BuiltInVisionMarker
+        ] + DS4LaunchTarget.trellisMarkers)
         let trellisTarget = DS4LaunchTarget.inspecting(serverPath: trellisServer)
         XCTAssertEqual(trellisTarget.serverSupportsMistral5, true)
         XCTAssertTrue(trellisTarget.serverLoadsBuiltInMistral5Vision)
         XCTAssertEqual(trellisTarget.serverSupportsTrellis, true)
+
+        // Matching either marker avoids losing trellis detection if upstream
+        // rewords the pair-validation error message.
+        for (index, marker) in DS4LaunchTarget.trellisMarkers.enumerated() {
+            let partial = try write("trellis-partial\(index)", [marker])
+            XCTAssertEqual(
+                DS4LaunchTarget.inspecting(serverPath: partial).serverSupportsTrellis,
+                true
+            )
+        }
 
         let missing = directory.appendingPathComponent("missing").path
         XCTAssertEqual(
