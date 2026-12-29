@@ -2333,6 +2333,17 @@ final class ModelSupportTests: XCTestCase {
         XCTAssertTrue(DS4TuningProfile.defaults(for: bigFlash, physicalMemoryBytes: 128 * gib).ssdStreamingEnabled)
         XCTAssertTrue(DS4TuningProfile.defaults(for: bigFlash, physicalMemoryBytes: 192 * gib).ssdStreamingEnabled)
         XCTAssertFalse(DS4TuningProfile.defaults(for: bigFlash, physicalMemoryBytes: 512 * gib).ssdStreamingEnabled)
+        XCTAssertTrue(DS4TuningProfile.defaults(for: bigFlash, physicalMemoryBytes: 256 * gib).ssdStreamingEnabled)
+
+        // The GPU's share of a 192 GiB Mac leaves too little beside 147 GiB.
+        var balancedFlash = flash
+        balancedFlash.modelFileSizeBytes = 147 * gib
+        XCTAssertTrue(DS4TuningProfile.defaults(for: balancedFlash, physicalMemoryBytes: 192 * gib).ssdStreamingEnabled)
+        XCTAssertFalse(DS4TuningProfile.defaults(for: balancedFlash, physicalMemoryBytes: 256 * gib).ssdStreamingEnabled)
+        var twoBitFlash = flash
+        twoBitFlash.modelFileSizeBytes = 134 * gib
+        XCTAssertFalse(DS4TuningProfile.defaults(for: twoBitFlash, physicalMemoryBytes: 192 * gib).ssdStreamingEnabled)
+
         XCTAssertNotNil(bigFlash.residentMemoryWarning(
             ssdStreamingEnabled: false,
             target: builtInServer,
@@ -2455,7 +2466,10 @@ final class ModelSupportTests: XCTestCase {
             DS4TuningProfile.defaults(for: model, physicalMemoryBytes: memoryGiB * gib).ssdStreamingEnabled
         }
         XCTAssertTrue(streams(twoBit, 128))
+        XCTAssertTrue(streams(twoBit, 192))
         XCTAssertFalse(streams(twoBit, 256))
+        XCTAssertTrue(DS4TuningProfile.defaults(for: .deepSeek41, physicalMemoryBytes: 192 * gib).ssdStreamingEnabled)
+        XCTAssertFalse(DS4TuningProfile.defaults(for: .deepSeek41, physicalMemoryBytes: 256 * gib).ssdStreamingEnabled)
         XCTAssertTrue(streams(mxfp4, 256))
         XCTAssertFalse(streams(mxfp4, 512))
 
@@ -2471,6 +2485,7 @@ final class ModelSupportTests: XCTestCase {
             "DeepSeek V4.1 Flash needs about 152 GiB for its weights alone, too much for " +
                 "this Mac's memory once context is added. Turn on SSD streaming on the Performance pane."
         )
+        XCTAssertEqual(warning(false, 192), warning(false, 128))
         XCTAssertNil(warning(true, 128))
         XCTAssertNil(warning(false, 256))
     }

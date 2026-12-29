@@ -337,9 +337,10 @@ struct DS4ModelProfile: Equatable {
             guard let weightsGiB = residentWeightPressureGiB(
                 memoryGiB: memoryGiB,
                 fallbackWeightsGiB: fallbackWeightsGiB,
-                headroomGiB: isNano ? 16 : 24
+                headroomGiB: isNano ? 16 : Self.largeModelHeadroomGiB
             ) else { return nil }
-            let consequence = memoryGiB <= weightsGiB
+            // ds4 refuses to start V4.1 resident without this headroom.
+            let consequence = family == .deepSeek41 || memoryGiB <= weightsGiB
                 ? "too much for this Mac's memory once context is added"
                 : "leaving little room for context on this Mac"
             let action = isNano
@@ -502,6 +503,11 @@ struct DS4ModelProfile: Equatable {
 
     static let unknown = Self(family: .unknown, architecture: nil)
     static let bf16TensorType: UInt32 = 30
+    /// Memory a Mac needs beyond the resident weights of DeepSeek V4.1 Flash
+    /// or Mistral 5 Flash to run them without SSD streaming. The GPU may use
+    /// only part of memory, about 30 GiB less than all of it on a 192 or
+    /// 256 GiB Mac, and context and runtime buffers need about 15 GiB more.
+    static let largeModelHeadroomGiB: UInt64 = 48
     static let trellisTensorTypes: Set<UInt32> = [128, 129]
     static let qwen435BEmbeddingLength = 2_048
     static let mistral5NanoEmbeddingLength = 3_072
@@ -677,7 +683,7 @@ struct DS4TuningProfile: Codable, Equatable {
         case .deepSeek41:
             // The smallest V4.1 Flash GGUFs hold 152 GiB of resident weights,
             // and ds4 streams them only when asked to.
-            if memoryGiB < 176 {
+            if memoryGiB < 152 + DS4ModelProfile.largeModelHeadroomGiB {
                 profile.ssdStreamingEnabled = true
             }
         case .mistral5Flash:
@@ -702,7 +708,7 @@ struct DS4TuningProfile: Codable, Equatable {
         if modelProfile.family == .mistral5Flash || modelProfile.family == .deepSeek41,
            modelProfile.residentWeightPressureGiB(
                memoryGiB: physicalMemoryBytes / (1_024 * 1_024 * 1_024),
-               headroomGiB: 24
+               headroomGiB: DS4ModelProfile.largeModelHeadroomGiB
            ) != nil {
             profile.ssdStreamingEnabled = true
         }
